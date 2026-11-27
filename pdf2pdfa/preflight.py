@@ -26,12 +26,89 @@ def _name(value: Any) -> str:
         return ""
 
 
-def _iter_fields(fields: Iterable[Any]) -> Iterable[Any]:
+def _iter_fields(fields: Iterable[Any], seen: set[tuple[int, int]] | None = None) -> Iterable[Any]:
+    seen = set() if seen is None else seen
     for field in fields:
+        # Fields are indirect objects; a /Kids cycle revisits the same objgen.
+        if field.objgen != (0, 0):
+            if field.objgen in seen:
+                continue
+            seen.add(field.objgen)
         yield field
         kids = field.get("/Kids")
         if kids:
-            yield from _iter_fields(kids)
+            yield from _iter_fields(kids, seen)
+
+
+_DEVICE_COLOR_SPACES = ("/DeviceRGB", "/DeviceCMYK", "/DeviceGray")
+# Content operators that paint in an implicit device colour space.
+_DEVICE_COLOR_OPERATORS = {
+    "g": "/DeviceGray",
+    "G": "/DeviceGray",
+    "rg": "/DeviceRGB",
+    "RG": "/DeviceRGB",
+    "k": "/DeviceCMYK",
+    "K": "/DeviceCMYK",
+}
+# Action types PDF/A-1 and PDF/A-2 both permit (ISO 19005-1 6.6.1, 19005-2 6.5.1).
+_PERMITTED_ACTIONS = {"/GoTo", "/GoToR", "/Thread", "/URI", "/SubmitForm", "/Named"}
+_PERMITTED_NAMED_ACTIONS = {"/NextPage", "/PrevPage", "/FirstPage", "/LastPage"}
+
+
+def _collect_device_names(color_space: Any, found: set[str]) -> None:
+    """Add every device family named anywhere inside an array colour space."""
+    if isinstance(color_space, pikepdf.Name):
+        if str(color_space) in _DEVICE_COLOR_SPACES:
+            found.add(str(color_space))
+    elif isinstance(color_space, pikepdf.Array):
+        for item in color_space:
+            _collect_device_names(item, found)
+
+
+def _scan_content(owner: Any, found: set[str]) -> None:
+    """Record device colour set directly by a content stream (page or form)."""
+    for operands, operator in pikepdf.parse_content_stream(owner):
+        op = str(operator)
+        if op in _DEVICE_COLOR_OPERATORS:
+            found.add(_DEVICE_COLOR_OPERATORS[op])
+        elif op in ("cs", "CS") and operands:
+            _collect_device_names(operands[0], found)
+        elif op == "INLINE IMAGE":
+            _collect_device_names(operands[0].obj.get("/ColorSpace"), found)
+
+
+def _forbidden_actions(action: Any, found: set[str]) -> None:
+    """Collect forbidden action types from *action* and its /Next chain."""
+    pending = [action]
+    seen: set[tuple[int, int]] = set()
+    while pending:
+        current = pending.pop()
+        if isinstance(current, pikepdf.Array):
+            pending.extend(current)
+            continue
+        if not isinstance(current, pikepdf.Dictionary):
+            continue  # e.g. an /OpenAction destination array element
+        if current.objgen != (0, 0):
+            if current.objgen in seen:
+                continue
+            seen.add(current.objgen)
+        kind = _name(current.get("/S"))
+        if kind and kind not in _PERMITTED_ACTIONS:
+            found.add(kind)
+        elif kind == "/Named" and _name(current.get("/N")) not in _PERMITTED_NAMED_ACTIONS:
+            found.add(f"/Named {_name(current.get('/N'))}")
+        if current.get("/Next") is not None:
+            pending.append(current.get("/Next"))
+
+
+def _scan_actions(obj: Any, found: set[str]) -> None:
+    action = obj.get("/A")
+    if action is not None:
+        _forbidden_actions(action, found)
+    aa = obj.get("/AA")
+    if aa:
+        for candidate in aa.values():
+            _forbidden_actions(candidate, found)
 
 
 def _has_javascript_action(obj: Any) -> bool:
@@ -86,7 +163,8 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
                         )
                     )
             state["fonts_total"] += 1
-            if not embedded:
+            # Type3 glyph procedures live in the PDF itself: nothing to embed.
+            if not embedded and subtype != "/Type3":
                 state["fonts_unembedded"] += 1
             if subtype == "/Type0":
                 state["type0_fonts"] += 1
@@ -96,14 +174,20 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
             if base:
                 state["font_names"].add(base)
 
+    def note_color_space(value: Any) -> None:
+        # A bare device name is retagged with an ICC profile by the fast path;
+        # a device base/alternate inside an array colour space is not.
+        value_name = _name(value)
+        if value_name in _DEVICE_COLOR_SPACES:
+            state["device_color_spaces"][value_name] += 1
+        elif isinstance(value, pikepdf.Array) and value:
+            state["color_space_families"][_name(value[0])] += 1
+            _collect_device_names(value, state["content_device_colors"])
+
     color_spaces = resources.get("/ColorSpace")
     if color_spaces:
         for value in color_spaces.values():
-            value_name = _name(value)
-            if value_name in ("/DeviceRGB", "/DeviceCMYK", "/DeviceGray"):
-                state["device_color_spaces"][value_name] += 1
-            elif isinstance(value, pikepdf.Array) and value:
-                state["color_space_families"][_name(value[0])] += 1
+            note_color_space(value)
 
     ext_gstate = resources.get("/ExtGState")
     if ext_gstate:
@@ -116,22 +200,54 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
                     state["transparency"] = True
             except Exception:
                 pass
+            blend = graphic_state.get("/BM")
+            blend_modes = blend if isinstance(blend, pikepdf.Array) else [blend]
+            if blend is not None and any(
+                _name(mode) not in ("/Normal", "/Compatible") for mode in blend_modes
+            ):
+                state["transparency"] = True
+
+    shadings = resources.get("/Shading")
+    if shadings:
+        for shading in shadings.values():
+            note_color_space(shading.get("/ColorSpace"))
+
+    patterns = resources.get("/Pattern")
+    if patterns:
+        for pattern in patterns.values():
+            if isinstance(pattern, pikepdf.Stream):  # tiling pattern
+                _scan_form(pattern, state, seen)
+            elif pattern.get("/Shading") is not None:
+                # The fast path never retags shading-pattern colour spaces.
+                _collect_device_names(
+                    pattern.Shading.get("/ColorSpace"), state["content_device_colors"]
+                )
 
     xobjects = resources.get("/XObject")
     if xobjects:
         for xobject in xobjects.values():
             subtype = _name(xobject.get("/Subtype"))
-            color_space = xobject.get("/ColorSpace")
-            color_space_name = _name(color_space)
-            if color_space_name in ("/DeviceRGB", "/DeviceCMYK", "/DeviceGray"):
-                state["device_color_spaces"][color_space_name] += 1
+            note_color_space(xobject.get("/ColorSpace"))
             if xobject.get("/SMask") is not None:
                 state["transparency"] = True
             group = xobject.get("/Group")
             if group and _name(group.get("/S")) == "/Transparency":
                 state["transparency"] = True
             if subtype == "/Form":
-                _scan_resources(xobject.get("/Resources"), state, seen)
+                _scan_form(xobject, state, seen)
+
+
+def _scan_form(form: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> None:
+    """Scan a form-like content stream (form XObject, appearance, tiling pattern).
+
+    Streams are always indirect, so their objgen is a reliable cycle key even
+    when their /Resources dictionary is direct.
+    """
+    if form.objgen in seen:
+        return
+    seen.add(form.objgen)
+    _scan_resources(form.get("/Resources"), state, seen)
+    _scan_content(form, state["content_device_colors"])
 
 
 def analyze_pdf(
@@ -158,8 +274,12 @@ def analyze_pdf(
         "font_names": set(),
         "device_color_spaces": Counter(),
         "color_space_families": Counter(),
+        # Device families the fast path cannot retag: content operators,
+        # inline images, bases/alternates of array colour spaces.
+        "content_device_colors": set(),
         "transparency": False,
     }
+    forbidden_actions: set[str] = set()
 
     with open_pdf(source, password=password) as pdf:
         root = pdf.Root
@@ -171,31 +291,53 @@ def analyze_pdf(
         open_action = root.get("/OpenAction")
         if open_action is not None and _name(open_action.get("/S")) == "/JavaScript":
             javascript = True
+        if open_action is not None:
+            _forbidden_actions(open_action, forbidden_actions)
+        if root.get("/AA") is not None:
+            # ISO 19005-1 6.6.2 / 19005-2 6.5.2: no catalog additional-actions.
+            forbidden_actions.add("catalog /AA")
 
         acroform = root.get("/AcroForm")
         signed = False
         if acroform and acroform.get("/Fields"):
             for field in _iter_fields(acroform.get("/Fields")):
+                _scan_actions(field, forbidden_actions)
+                if field.get("/AA") is not None:
+                    forbidden_actions.add("form field /AA")
                 if _name(field.get("/FT")) == "/Sig" and field.get("/V") is not None:
                     signed = True
-                    break
 
         annotations = 0
         seen: set[tuple[int, int]] = set()
         for page in pdf.pages:
             _scan_resources(page.get("/Resources"), state, seen)
+            _scan_content(page, state["content_device_colors"])
+            group = page.get("/Group")
+            if group and _name(group.get("/S")) == "/Transparency":
+                state["transparency"] = True
             if _has_javascript_action(page):
                 javascript = True
+            _scan_actions(page, forbidden_actions)
+            if page.get("/AA") is not None and policy.level != "1b":
+                # Page additional-actions are permitted by PDF/A-1 only.
+                forbidden_actions.add("page /AA")
             annots = page.get("/Annots") or []
             annotations += len(annots)
             for annot in annots:
                 if _has_javascript_action(annot):
                     javascript = True
+                _scan_actions(annot, forbidden_actions)
+                if _name(annot.get("/Subtype")) == "/Widget" and annot.get("/AA") is not None:
+                    forbidden_actions.add("widget /AA")
                 appearance = annot.get("/AP")
                 if appearance:
                     for value in appearance.values():
-                        if hasattr(value, "get"):
-                            _scan_resources(value.get("/Resources"), state, seen)
+                        streams = [value] if isinstance(value, pikepdf.Stream) else (
+                            value.values() if isinstance(value, pikepdf.Dictionary) else []
+                        )
+                        for stream in streams:
+                            if isinstance(stream, pikepdf.Stream):
+                                _scan_form(stream, state, seen)
 
         existing_claim: dict[str, str] = {}
         try:
@@ -222,6 +364,8 @@ def analyze_pdf(
             "font_names": sorted(state["font_names"]),
             "device_color_spaces": dict(state["device_color_spaces"]),
             "color_space_families": dict(state["color_space_families"]),
+            "content_device_colors": sorted(state["content_device_colors"]),
+            "forbidden_actions": sorted(forbidden_actions),
             "has_output_intent": bool(root.get("/OutputIntents")),
             "existing_pdfa_claim": existing_claim,
             "input_bytes": source.stat().st_size,
@@ -231,6 +375,24 @@ def analyze_pdf(
         report.add("encryption", "PDF/A does not permit encryption.", Severity.ERROR, repairable=True)
     if javascript and not policy.allow_javascript:
         report.add("javascript", "JavaScript/actions must be removed for PDF/A.", Severity.ERROR, repairable=True)
+    if forbidden_actions:
+        report.add(
+            "forbidden_actions",
+            f"Actions not permitted by PDF/A-{policy.level}: {', '.join(sorted(forbidden_actions))}.",
+            Severity.ERROR,
+            repairable=True,
+            actions=sorted(forbidden_actions),
+        )
+    if state["content_device_colors"]:
+        families = ", ".join(sorted(state["content_device_colors"]))
+        report.add(
+            "device_color_content",
+            f"Device colour ({families}) is used where it cannot be retagged; "
+            "it needs an OutputIntent of the same family or a full rewrite.",
+            Severity.WARNING,
+            repairable=True,
+            families=sorted(state["content_device_colors"]),
+        )
     if attachments and not policy.allow_embedded_files:
         report.add(
             "embedded_files",

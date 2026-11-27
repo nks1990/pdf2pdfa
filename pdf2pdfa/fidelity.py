@@ -15,6 +15,9 @@ import subprocess
 import tempfile
 from typing import Literal
 
+from ._process import run_bounded
+from .backends.ghostscript import GhostscriptBackend
+
 
 FidelityMode = Literal["off", "warn", "strict"]
 
@@ -27,8 +30,19 @@ class FidelityUnavailableError(FidelityError):
     """Raised when the optional visual-fidelity stack is unavailable."""
 
 
+TILE_SIZE = 64  # px; 64 px at the default 120 dpi is about 13.5 mm
+
+
 @dataclass(frozen=True, slots=True)
 class PageFidelity:
+    """Per-pixel error is the max absolute difference over the R, G, B channels.
+
+    mean_error: page-wide mean of the per-pixel error.
+    changed_pixel_ratio: worst TILE_SIZE x TILE_SIZE tile's share of pixels whose
+        error exceeds pixel_tolerance (edge tiles use the pixels they contain).
+    max_error: largest per-pixel error on the page.
+    """
+
     page: int
     width: int
     height: int
@@ -77,16 +91,23 @@ class FidelityReport:
         )
 
 
-def _discover_ghostscript() -> str | None:
-    for candidate in ("gs", "gswin64c", "gswin32c"):
-        resolved = shutil.which(candidate)
-        if resolved:
-            return resolved
-    return None
+def _open_page(Image, path: Path, page: int):
+    try:
+        return Image.open(path)
+    except Image.DecompressionBombError as exc:
+        raise FidelityError(
+            f"Rendered page {page} is too large to compare: {exc}"
+        ) from exc
 
 
 class VisualFidelityChecker:
-    """Compare source/candidate page renders with bounded raster tolerances."""
+    """Compare source/candidate page renders with bounded raster tolerances.
+
+    A page passes when its mean per-pixel error is <= max_mean_error and no
+    tile has more than max_changed_pixel_ratio of its pixels with an error
+    above pixel_tolerance (see PageFidelity). Tiles make a localized change
+    (a dropped logo or text line) fail even when it is small page-wide.
+    """
 
     def __init__(
         self,
@@ -108,7 +129,7 @@ class VisualFidelityChecker:
             raise ValueError("max_mean_error must be non-negative")
         if not 0 <= max_changed_pixel_ratio <= 1:
             raise ValueError("max_changed_pixel_ratio must be between 0 and 1")
-        self.executable = executable or _discover_ghostscript()
+        self.executable = executable or GhostscriptBackend._discover()
         self.timeout = timeout
         self.dpi = dpi
         self.pixel_tolerance = pixel_tolerance
@@ -151,13 +172,7 @@ class VisualFidelityChecker:
             str(pdf_path),
         ]
         try:
-            completed = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-                check=False,
-            )
+            completed = run_bounded(cmd, self.timeout)
         except subprocess.TimeoutExpired as exc:
             raise FidelityError(
                 f"Ghostscript fidelity render timed out after {self.timeout}s"
@@ -210,7 +225,9 @@ class VisualFidelityChecker:
             for index, (src_path, dst_path) in enumerate(
                 zip(source_pages, candidate_pages), start=1
             ):
-                with Image.open(src_path) as src_img, Image.open(dst_path) as dst_img:
+                with _open_page(Image, src_path, index) as src_img, _open_page(
+                    Image, dst_path, index
+                ) as dst_img:
                     src = src_img.convert("RGB")
                     dst = dst_img.convert("RGB")
                     if src.size != dst.size:
@@ -227,18 +244,16 @@ class VisualFidelityChecker:
                         )
                         continue
 
-                    diff = ImageChops.difference(src, dst)
-                    stat = ImageStat.Stat(diff)
-                    mean_error = float(sum(stat.mean) / len(stat.mean))
-                    gray = diff.convert("L")
-                    histogram = gray.histogram()
-                    changed = sum(histogram[self.pixel_tolerance + 1 :])
-                    pixels = max(1, src.width * src.height)
-                    changed_ratio = changed / pixels
-                    max_error = max(
-                        (value for value, count in enumerate(histogram) if count),
-                        default=0,
-                    )
+                    red, green, blue = ImageChops.difference(src, dst).split()
+                    # Max over channels, not luma: a colour shift that keeps the
+                    # luma (white -> pale yellow) is still a change.
+                    error = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+                    mean_error = float(ImageStat.Stat(error).mean[0])
+                    max_error = error.getextrema()[1]
+                    tolerance = self.pixel_tolerance
+                    changed = error.point(lambda v: 255 if v > tolerance else 0)
+                    tile_ratios = changed.convert("F").reduce(TILE_SIZE)
+                    changed_ratio = tile_ratios.getextrema()[1] / 255
                     passed = (
                         mean_error <= self.max_mean_error
                         and changed_ratio <= self.max_changed_pixel_ratio

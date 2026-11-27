@@ -1,6 +1,6 @@
 # Testing
 
-The test strategy is layered because no single technique can prove both PDF/A conformance and preservation fidelity. The repository intentionally has no push/pull-request CI workflow; these checks are run manually before merging and releasing.
+The test strategy is layered because no single technique can prove both PDF/A conformance and preservation fidelity. The repository intentionally has no push/pull-request CI workflow; these checks are run manually before merging and releasing. The tag-triggered release workflow runs the pytest suite before building, so a failing suite blocks publication (tests that need Ghostscript or veraPDF skip there, because the runner has neither).
 
 ## Fast quality gate
 
@@ -71,6 +71,8 @@ Never commit confidential documents.
 
 Compliance tests must validate an actual converted PDF with an explicit flavour and inspect `validationReport@isCompliant`. Do not infer conformance only from the process exit code.
 
+`tests/test_converter_basic.py` does this through `VeraPDFValidator` for 1b, 2b and 3b (asserting the report came from the requested flavour's profile), plus a negative control that a plain non-PDF/A file is reported non-compliant. These tests skip, with the reason shown, when `verapdf` is not on `PATH`.
+
 Example:
 
 ```bash
@@ -89,11 +91,11 @@ Visual comparison complements rather than replaces structural checks: a visually
 
 ## Atomicity tests
 
-Every backend, validation and strict-fidelity failure path must preserve an existing destination. Tests place sentinel bytes at the output path and assert they survive failure.
+Every backend, validation and strict-fidelity failure path must preserve an existing destination. Tests place sentinel bytes at the output path and assert they survive failure: backend and validation failures in `tests/test_atomicity_and_cli.py`, strict-fidelity failure (real pikepdf conversion, stubbed failing fidelity report) and wrong-password failure in `tests/test_audit_e2e_doc_claims.py`.
 
 ## Security tests
 
-Encrypted-input tests prove that missing/wrong passwords fail clearly, correct passwords permit preflight, temporary backend input is unencrypted, passwords do not enter backend arguments, and optional size limits are enforced before expensive parsing.
+Encrypted-input tests prove that missing and wrong passwords fail clearly (`tests/test_security.py`, `tests/test_audit_e2e_doc_claims.py`), correct passwords permit preflight, the temporary backend input is unencrypted, and the orchestrator passes no password to the backend (checked with a recording fake backend in `tests/test_encrypted_orchestration.py`; the real Ghostscript command line is not inspected by a test). Optional size limits are tested on `validate_input_file`, which the orchestrator calls before opening the PDF.
 
 ## Cross-platform manual smoke testing
 

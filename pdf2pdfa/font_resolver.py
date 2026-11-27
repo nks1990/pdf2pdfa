@@ -189,65 +189,28 @@ def parse_font_name(base_font: str) -> tuple[str, str, str]:
 def resolve_font(base_font: str, user_font_path: str | None = None) -> str | None:
     """Resolve a PDF font name to a system TrueType file path.
 
-    If *user_font_path* is given and exists, it is returned immediately
-    (user override takes precedence).
+    If *user_font_path* is given it is returned (user override takes
+    precedence); a path that is not an existing file raises
+    ``FileNotFoundError`` instead of silently falling back to system fonts.
 
-    Otherwise, the font name is parsed and matched against system fonts
-    for the current platform. Falls back through degradation:
-    bold → normal, italic → roman, serif/mono → sans.
+    Otherwise, the font name is parsed and matched against the system font
+    with exactly the same (category, weight, style) on the current platform.
+    No other style, weight or family is ever substituted.
 
-    Returns ``None`` if no font file can be found.
+    Returns ``None`` if no such font file exists.
     """
-    if user_font_path and Path(user_font_path).is_file():
+    if user_font_path:
+        if not Path(user_font_path).is_file():
+            raise FileNotFoundError(f"Font file given as override does not exist: {user_font_path}")
         logger.debug("Using user-provided font: %s", user_font_path)
         return user_font_path
 
-    category, weight, style = parse_font_name(base_font)
-    logger.debug("Parsed %s → (%s, %s, %s)", base_font, category, weight, style)
-
+    key = parse_font_name(base_font)
     platform = _current_platform()
-    fonts = _SYSTEM_FONTS.get(platform, {})
+    path = _SYSTEM_FONTS.get(platform, {}).get(key)
+    if path and Path(path).is_file():
+        logger.debug("Resolved %s %s → %s", base_font, key, path)
+        return path
 
-    # Try exact match, then degrade
-    for cat, w, s in _degradation_chain(category, weight, style):
-        path = fonts.get((cat, w, s))
-        if path and Path(path).is_file():
-            logger.debug("Resolved %s → %s", base_font, path)
-            return path
-
-    logger.warning("No system font found for %s on %s", base_font, platform)
+    logger.warning("No system font with %s found for %s on %s", key, base_font, platform)
     return None
-
-
-def _degradation_chain(
-    category: str, weight: str, style: str
-) -> list[tuple[str, str, str]]:
-    """Return lookup keys in degradation order."""
-    chain: list[tuple[str, str, str]] = []
-
-    # Exact
-    chain.append((category, weight, style))
-
-    # Drop style first (italic → roman)
-    if style != "roman":
-        chain.append((category, weight, "roman"))
-
-    # Drop weight (bold → normal)
-    if weight != "normal":
-        chain.append((category, "normal", style))
-        if style != "roman":
-            chain.append((category, "normal", "roman"))
-
-    # Fallback to sans if not already sans
-    if category != "sans":
-        chain.append(("sans", weight, style))
-        if style != "roman":
-            chain.append(("sans", weight, "roman"))
-        if weight != "normal":
-            chain.append(("sans", "normal", style))
-            if style != "roman":
-                chain.append(("sans", "normal", "roman"))
-        else:
-            chain.append(("sans", "normal", "roman"))
-
-    return chain

@@ -76,6 +76,24 @@ def test_output_intent_s_value(tmp_path):
         assert str(intent['/S']) == '/GTS_PDFA1', f"Level {level}: expected /GTS_PDFA1"
 
 
+def test_pikepdf_1b_saves_pdf14_without_object_streams(tmp_path):
+    """docs/COMPLIANCE.md: the fast path saves PDF/A-1 at PDF 1.4 with no object streams."""
+    source = tmp_path / 'objstm.pdf'
+    with pikepdf.open(DATA_DIR / 'sample.pdf') as pdf:
+        pdf.save(source, object_stream_mode=pikepdf.ObjectStreamMode.generate)
+    source_bytes = source.read_bytes()
+    # Precondition: the input itself is PDF 1.5+ with object streams, so the
+    # assertions below can only pass if the save call actually rewrites them.
+    assert not source_bytes.startswith(b'%PDF-1.4')
+    assert b'/ObjStm' in source_bytes
+
+    output = tmp_path / 'out.pdf'
+    Converter(level='1b', backend='pikepdf').convert(str(source), str(output))
+    data = output.read_bytes()
+    assert data.startswith(b'%PDF-1.4')
+    assert b'/ObjStm' not in data
+
+
 def test_level_case_insensitive(tmp_path):
     output = tmp_path / 'out.pdf'
     Converter(level="2B").convert(str(DATA_DIR / 'sample.pdf'), str(output))

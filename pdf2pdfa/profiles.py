@@ -16,14 +16,6 @@ class PDFAPolicy:
     allow_javascript: bool = False
     allow_encryption: bool = False
 
-    @property
-    def part(self) -> int:
-        return int(self.level[0])
-
-    @property
-    def conformance(self) -> str:
-        return self.level[1].upper()
-
 
 def get_policy(level: str) -> PDFAPolicy:
     normalized = level.lower()

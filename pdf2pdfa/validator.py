@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from xml.etree import ElementTree as ET
 
+from ._process import run_bounded
+
 
 @dataclass(frozen=True, slots=True)
 class ValidationResult:
@@ -69,7 +71,9 @@ def parse_verapdf_xml(xml_text: str, flavour: str) -> ValidationResult:
 
 class VeraPDFValidator:
     def __init__(self, executable: str = "verapdf", timeout: int = 120) -> None:
-        self.executable = executable
+        # Resolve once: which() honours PATHEXT (verapdf.bat on Windows), while
+        # CreateProcess with a bare name only finds .exe.
+        self.executable = shutil.which(executable) or executable
         self.timeout = timeout
 
     def available(self) -> bool:
@@ -82,13 +86,7 @@ class VeraPDFValidator:
             )
         cmd = [self.executable, "--format", "xml", "--flavour", flavour.lower(), str(path)]
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-                check=False,
-            )
+            result = run_bounded(cmd, self.timeout)
         except subprocess.TimeoutExpired as exc:
             raise ValidationExecutionError(
                 f"veraPDF validation timed out after {self.timeout}s"

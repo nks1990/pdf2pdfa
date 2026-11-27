@@ -49,7 +49,9 @@ All notable changes are documented here. The project follows semantic versioning
 - Added `fidelity` and `dev` extras and PEP 561 `py.typed` marker.
 - Runtime `__version__` is derived from installed package metadata instead of being duplicated.
 - Removed push/pull-request CI workflows by project policy. Manual quality gates live in `scripts/check.py` and `scripts/release_check.py`.
-- PyPI release automation remains tag-only and now checks tag/version consistency, builds distributions and runs `twine check` before publication.
+- PyPI release automation remains tag-only and now checks tag/version consistency, runs the test suite, builds distributions and runs `twine check` before publication. Publishing runs in a separate job that alone holds `id-token: write`; actions are pinned to commit SHAs.
+- Minimum pikepdf is 10.3: 9.4.x fails at import and 9.5.0-10.2.0 fail the suite.
+- The sdist now includes the test support files (`tests/conftest.py`, `tests/fixtures.py`, `tests/__init__.py`, `tests/data/sample.pdf.b64`), so its tests run from the unpacked archive.
 
 ## 3.1.0
 

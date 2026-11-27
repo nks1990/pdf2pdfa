@@ -9,7 +9,7 @@ The bundled files `pdf2pdfa/data/sRGB.icc.b64` and `pdf2pdfa/data/CMYK.icc.b64` 
 - `sRGB-v2-micro.icc`
 - `CGATS001Compat-v2-micro.icc`
 
-from **Compact ICC Profiles** by Ethan Lee / `saucecontrol` contributors.
+from **Compact ICC Profiles** by Clinton Ingram (`saucecontrol`).
 
 Upstream project: `saucecontrol/Compact-ICC-Profiles` on GitHub.
 

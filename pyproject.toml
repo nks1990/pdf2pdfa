@@ -30,7 +30,7 @@ classifiers = [
 dependencies = [
     "click>=8.1",
     "fonttools>=4.45",
-    "pikepdf>=8.15",
+    "pikepdf>=10.3",
 ]
 
 [project.optional-dependencies]

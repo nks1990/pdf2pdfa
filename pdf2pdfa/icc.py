@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from importlib.resources import files
 import logging
 from pathlib import Path
 
@@ -114,6 +115,9 @@ def _validate_device_mapping(
         )
 
 
+DEFAULT_ICC_PROFILE = str(files("pdf2pdfa").joinpath("data/sRGB.icc.b64"))
+
+
 def read_icc_profile(icc_path: str | Path) -> ICCProfileInfo:
     path = Path(icc_path)
     if not path.is_file():
@@ -127,6 +131,9 @@ def read_icc_profile(icc_path: str | Path) -> ICCProfileInfo:
         raise InvalidICCProfileError(
             f"ICC profile declares {declared_size} bytes but only {len(data)} are available: {path}"
         )
+    if declared_size:
+        # Bytes past the declared size are not part of the profile; never embed them.
+        data = data[:declared_size]
     if data[36:40] != b"acsp":
         raise InvalidICCProfileError(f"Missing ICC 'acsp' signature: {path}")
 
@@ -154,6 +161,30 @@ def read_icc_profile(icc_path: str | Path) -> ICCProfileInfo:
     )
 
 
+# veraPDF PDF/A-1 rule 6.2.2-1 (verified by execution): an OutputIntent
+# DestOutputProfile must be an output ('prtr') or display ('mntr') profile on a
+# GRAY, RGB or CMYK data colour space.  Input profiles such as the bundled
+# CMYK 'scnr' remain valid for ICCBased colour spaces, so this is not checked
+# in read_icc_profile.
+_OUTPUT_INTENT_CLASSES = frozenset({"prtr", "mntr"})
+_OUTPUT_INTENT_COLOR_SPACES = frozenset({"GRAY", "RGB ", "CMYK"})
+
+
+def read_output_intent_profile(icc_path: str | Path) -> ICCProfileInfo:
+    """Read *icc_path* and require it to be usable as a PDF/A OutputIntent."""
+    profile = read_icc_profile(icc_path)
+    if (
+        profile.profile_class not in _OUTPUT_INTENT_CLASSES
+        or profile.color_space not in _OUTPUT_INTENT_COLOR_SPACES
+    ):
+        raise InvalidICCProfileError(
+            f"ICC profile class {profile.profile_class!r} / colour space "
+            f"{profile.color_space!r} cannot be a PDF/A OutputIntent (needs class "
+            f"'prtr' or 'mntr' and GRAY, RGB or CMYK): {profile.path}"
+        )
+    return profile
+
+
 def make_icc_stream(pdf: Pdf, profile: ICCProfileInfo) -> Stream:
     stream = pdf.make_stream(profile.data)
     stream.stream_dict["/N"] = profile.components
@@ -167,7 +198,7 @@ def embed_icc_profile(
     output_condition_identifier: str | None = None,
 ) -> Stream:
     """Embed a validated ICC profile as the document PDF/A OutputIntent."""
-    profile = read_icc_profile(icc_path)
+    profile = read_output_intent_profile(icc_path)
     stream = make_icc_stream(pdf, profile)
     identifier = output_condition_identifier or Path(profile.path).stem
 

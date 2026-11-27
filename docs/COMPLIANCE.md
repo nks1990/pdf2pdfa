@@ -73,7 +73,7 @@ Difficult color transformations belong to the full-rewrite backend and still req
 
 PDF/A-1 has the strictest feature constraints among the supported targets. Automatic mode routes transparency and similar features to the full rewrite path rather than attempting to relabel a PDF 1.5+ object graph as PDF/A-1.
 
-The pikepdf fast path saves PDF/A-1 candidates at PDF 1.4 compatibility and disables object streams.
+The pikepdf fast path saves PDF/A-1 candidates at PDF 1.4 compatibility and disables object streams (`tests/test_pdfa_levels.py::test_pikepdf_1b_saves_pdf14_without_object_streams`, from an input that has object streams).
 
 ## PDF/A-2
 

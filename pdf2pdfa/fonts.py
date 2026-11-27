@@ -8,13 +8,13 @@ by a full rewrite backend instead of rewriting their dictionaries in place.
 from __future__ import annotations
 
 import logging
-import re
+from io import BytesIO
 from pathlib import Path
 
-from fontTools.ttLib import TTFont
-from pikepdf import Array, Dictionary, Name, Pdf
+from fontTools.ttLib import TTFont, TTLibError
+from pikepdf import Array, Dictionary, Name, Pdf, Stream
 
-from .font_resolver import resolve_font
+from .font_resolver import _SUBSET_RE, resolve_font
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,6 @@ _STANDARD14_SAFE = {
     "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
     "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
 }
-_SUBSET_RE = re.compile(r"^[A-Z]{6}\+")
 
 
 def _embedded_descriptor(font) -> object | None:
@@ -85,17 +84,34 @@ def _extract_metrics(tt: TTFont) -> dict[str, object]:
     }
 
 
-def _load_font(font_path: str, cache: dict[str, tuple[bytes, dict]]) -> tuple[bytes, dict] | None:
+def _load_font(pdf: Pdf, font_path: str, cache: dict[str, tuple[Stream, dict]]) -> tuple[Stream, dict]:
+    """Return the /FontFile2 stream and metrics for *font_path*, one stream per file."""
     if font_path in cache:
         return cache[font_path]
-    path = Path(font_path)
-    if not path.is_file():
-        return None
-    data = path.read_bytes()
-    with TTFont(str(path), lazy=False) as tt:
+    data = Path(font_path).read_bytes()
+    try:
+        tt = TTFont(BytesIO(data), lazy=False)
+    except TTLibError as exc:
+        raise UnsafeFontSubstitutionError(
+            f"{font_path}: not a TrueType font program ({exc})"
+        ) from exc
+    with tt:
+        # /FontFile2 with /Subtype /TrueType is only valid for glyf-based programs;
+        # CFF OpenType would need /FontFile3 /OpenType, which PDF/A-1 does not allow.
+        if tt.sfntVersion not in ("\x00\x01\x00\x00", "true") or "glyf" not in tt:
+            raise UnsafeFontSubstitutionError(
+                f"{font_path}: only TrueType (glyf) font programs can be embedded, "
+                f"got sfntVersion {tt.sfntVersion!r}"
+            )
+        fs_type = tt["OS/2"].fsType if "OS/2" in tt else 0
+        # Restricted licence (usage bits == 0x0002) or bitmap-only embedding (0x0200).
+        if (fs_type & 0x000F) == 0x0002 or fs_type & 0x0200:
+            raise UnsafeFontSubstitutionError(
+                f"{font_path}: OS/2 fsType {fs_type:#06x} forbids embedding the font outlines"
+            )
         metrics = _extract_metrics(tt)
-    cache[font_path] = (data, metrics)
-    return data, metrics
+    cache[font_path] = (pdf.make_stream(data), metrics)
+    return cache[font_path]
 
 
 def _safe_simple_font(font, base_font: str, explicit_override: bool) -> None:
@@ -126,6 +142,79 @@ def _safe_simple_font(font, base_font: str, explicit_override: bool) -> None:
         )
 
 
+def _values(container) -> list:
+    return list(container.values()) if isinstance(container, Dictionary) else []
+
+
+def _first_visit(obj, seen: set[tuple[int, int]]) -> bool:
+    # Direct objects form a tree and are reached once; indirect ones can be shared or cyclic.
+    objgen = obj.objgen
+    if objgen == (0, 0):
+        return True
+    if objgen in seen:
+        return False
+    seen.add(objgen)
+    return True
+
+
+def _page_resources(page) -> object | None:
+    """The page's /Resources, inherited through /Parent when the page has none."""
+    node, visited = page, set()
+    while isinstance(node, Dictionary) and _first_visit(node, visited):
+        if "/Resources" in node:
+            return node["/Resources"]
+        node = node.get("/Parent")
+    return None
+
+
+def _reachable_fonts(pdf: Pdf) -> list:
+    """Every font dictionary reachable from page content, each indirect one once.
+
+    Walks page resources (inherited through /Parent), annotation appearance
+    streams, and recursively the resources of Form XObjects (soft-mask groups
+    included), tiling patterns and Type3 fonts.
+    """
+    seen: set[tuple[int, int]] = set()
+    fonts: list = []
+    pending: list = []  # resource dictionaries still to scan
+
+    def push_stream(obj) -> None:
+        if isinstance(obj, Stream) and _first_visit(obj, seen):
+            pending.append(obj.get("/Resources"))
+
+    for page in pdf.pages:
+        pending.append(_page_resources(page.obj))
+        for annot in page.obj.get("/Annots") or []:
+            if not isinstance(annot, Dictionary):
+                continue
+            for appearance in _values(annot.get("/AP")):  # /N, /R, /D
+                if isinstance(appearance, Stream):
+                    push_stream(appearance)
+                else:
+                    for state in _values(appearance):  # e.g. /On, /Off
+                        push_stream(state)
+
+    while pending:
+        resources = pending.pop()
+        if not isinstance(resources, Dictionary) or not _first_visit(resources, seen):
+            continue
+        for font in _values(resources.get("/Font")):
+            if isinstance(font, Dictionary) and _first_visit(font, seen):
+                fonts.append(font)
+                if font.get("/Subtype") == Name.Type3:
+                    pending.append(font.get("/Resources"))
+        for xobject in _values(resources.get("/XObject")):
+            if isinstance(xobject, Stream) and xobject.get("/Subtype") == Name.Form:
+                push_stream(xobject)
+        for pattern in _values(resources.get("/Pattern")):
+            if isinstance(pattern, Stream) and pattern.get("/PatternType") == 1:
+                push_stream(pattern)
+        for gstate in _values(resources.get("/ExtGState")):
+            if isinstance(gstate, Dictionary) and isinstance(gstate.get("/SMask"), Dictionary):
+                push_stream(gstate.SMask.get("/G"))
+    return fonts
+
+
 def embed_missing_fonts(pdf: Pdf, font_path: str | None = None) -> None:
     """Embed only fonts whose code mapping can be preserved conservatively.
 
@@ -133,43 +222,28 @@ def embed_missing_fonts(pdf: Pdf, font_path: str | None = None) -> None:
     encodings and symbolic fonts are rejected so the orchestrator can select a
     full rewrite backend rather than silently changing document semantics.
     """
-    cache: dict[str, tuple[bytes, dict]] = {}
-    seen: set[tuple[int, int] | str] = set()
+    programs: dict[str, tuple[Stream, dict]] = {}
+    descriptors: dict[tuple[str, str], object] = {}
 
-    for page in pdf.pages:
-        fonts = page.Resources.get("/Font")
-        if not fonts:
+    for font in _reachable_fonts(pdf):
+        if _is_embedded(font):
             continue
-        for resource_name in list(fonts.keys()):
-            font = fonts[resource_name]
-            if _is_embedded(font):
-                continue
-            if str(font.get("/Subtype", "")) == "/Type3":
-                # Type3 glyph programs live in the PDF itself; do not rewrite them.
-                continue
+        if str(font.get("/Subtype", "")) == "/Type3":
+            # Type3 glyph programs live in the PDF itself; do not rewrite them.
+            continue
 
-            base_font = str(font.get("/BaseFont", "/Unknown"))
-            try:
-                identity: tuple[int, int] | str = font.objgen
-                if identity == (0, 0):
-                    identity = f"{resource_name}:{base_font}"
-            except Exception:
-                identity = f"{resource_name}:{base_font}"
-            if identity in seen:
-                continue
-            seen.add(identity)
+        base_font = str(font.get("/BaseFont", "/Unknown"))
+        _safe_simple_font(font, base_font, explicit_override=font_path is not None)
+        resolved = resolve_font(base_font, font_path)
+        if resolved is None:
+            raise UnsafeFontSubstitutionError(f"No embeddable font program found for {base_font}")
+        stream, metrics = _load_font(pdf, resolved, programs)
 
-            _safe_simple_font(font, base_font, explicit_override=font_path is not None)
-            resolved = resolve_font(base_font, font_path)
-            if resolved is None:
-                raise UnsafeFontSubstitutionError(f"No embeddable font program found for {base_font}")
-            loaded = _load_font(resolved, cache)
-            if loaded is None:
-                raise UnsafeFontSubstitutionError(f"Could not load font program {resolved}")
-
-            font_data, metrics = loaded
-            stream = pdf.make_stream(font_data)
-            descriptor = Dictionary(
+        # /FontName must equal the font's /BaseFont, so a descriptor is shared
+        # only between fonts with the same name and the same program.
+        descriptor_key = (resolved, base_font)
+        if descriptor_key not in descriptors:
+            descriptors[descriptor_key] = pdf.make_indirect(Dictionary(
                 {
                     "/Type": Name("/FontDescriptor"),
                     "/FontName": font.get("/BaseFont", Name("/Unknown")),
@@ -182,16 +256,11 @@ def embed_missing_fonts(pdf: Pdf, font_path: str | None = None) -> None:
                     "/StemV": 80,
                     "/FontFile2": stream,
                 }
-            )
-            font["/Subtype"] = Name("/TrueType")
-            font["/FontDescriptor"] = descriptor
-            font["/FirstChar"] = 32
-            font["/LastChar"] = 255
-            font["/Widths"] = Array(metrics["widths"])
-            # Encoding is intentionally preserved, never overwritten.
-            logger.debug("Conservatively embedded %s using %s", base_font, resolved)
-
-
-def subset_and_embed_fonts(pdf: Pdf, font_path: str | None = None) -> None:
-    """Backward-compatible alias for :func:`embed_missing_fonts`."""
-    embed_missing_fonts(pdf, font_path)
+            ))
+        font["/Subtype"] = Name("/TrueType")
+        font["/FontDescriptor"] = descriptors[descriptor_key]
+        font["/FirstChar"] = 32
+        font["/LastChar"] = 255
+        font["/Widths"] = Array(metrics["widths"])
+        # Encoding is intentionally preserved, never overwritten.
+        logger.debug("Conservatively embedded %s using %s", base_font, resolved)

@@ -40,8 +40,12 @@ def normalize_resource_color_spaces(
     *,
     rgb_icc_stream: Stream | None = None,
     cmyk_icc_stream: Stream | None = None,
+    output_intent_profile: Stream | None = None,
 ) -> None:
     """Replace explicit DeviceRGB/DeviceCMYK resource references safely.
+
+    The device family matching *output_intent_profile* (by /N) is left as is:
+    PDF/A already characterizes it through the OutputIntent.
 
     This function intentionally handles resource dictionaries and XObject/
     pattern/shading resources only.  It does *not* pretend to perform a full
@@ -59,8 +63,15 @@ def normalize_resource_color_spaces(
     rgb_cs = Array([Name("/ICCBased"), rgb])
     cmyk_cs = Array([Name("/ICCBased"), cmyk])
     seen: set[tuple[int, int]] = set()
+    covered = None
+    if output_intent_profile is not None:
+        covered = {3: Name("/DeviceRGB"), 4: Name("/DeviceCMYK")}.get(
+            _stream_components(output_intent_profile)
+        )
 
     def replace(value: Any) -> Any:
+        if covered is not None and value == covered:
+            return value
         if value == Name("/DeviceRGB"):
             return rgb_cs
         if value == Name("/DeviceCMYK"):
@@ -84,19 +95,28 @@ def normalize_resource_color_spaces(
             for key in list(color_spaces.keys()):
                 color_spaces[key] = replace(color_spaces[key])
 
+        def fix_owner_resources(owner: Any) -> None:
+            # Key the cycle guard on the indirect owner (form/pattern): its
+            # /Resources may be a direct dictionary with objgen (0, 0).
+            if owner.objgen != (0, 0):
+                if owner.objgen in seen:
+                    return
+                seen.add(owner.objgen)
+            fix_resources(owner.get("/Resources"))
+
         xobjects = resources.get("/XObject")
         if xobjects:
             for xobj in xobjects.values():
                 if xobj.get("/ColorSpace") is not None:
                     xobj["/ColorSpace"] = replace(xobj.get("/ColorSpace"))
                 if xobj.get("/Subtype") == Name("/Form"):
-                    fix_resources(xobj.get("/Resources"))
+                    fix_owner_resources(xobj)
 
         patterns = resources.get("/Pattern")
         if patterns:
             for pattern in patterns.values():
                 if hasattr(pattern, "get"):
-                    fix_resources(pattern.get("/Resources"))
+                    fix_owner_resources(pattern)
 
         shadings = resources.get("/Shading")
         if shadings:
@@ -115,8 +135,3 @@ def normalize_resource_color_spaces(
                     fix_resources(candidate.get("/Resources"))
 
     logger.debug("Normalized explicit DeviceRGB/DeviceCMYK resource color spaces")
-
-
-def sanitize_color_spaces(pdf: Pdf, rgb_icc_stream: Stream) -> None:
-    """Backward-compatible wrapper around conservative normalization."""
-    normalize_resource_color_spaces(pdf, rgb_icc_stream=rgb_icc_stream)

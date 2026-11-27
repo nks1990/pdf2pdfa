@@ -29,11 +29,12 @@ from .fidelity import (
     FidelityUnavailableError,
     VisualFidelityChecker,
 )
+from .icc import DEFAULT_ICC_PROFILE, read_output_intent_profile
 from .model import PreflightReport
 from .preflight import analyze_pdf
 from .profiles import get_policy
 from .security import decrypt_to_file, validate_input_file
-from .validator import ValidationResult, VeraPDFValidator
+from .validator import ValidationResult, ValidatorUnavailableError, VeraPDFValidator
 
 BackendChoice = Literal["auto", "pikepdf", "ghostscript"]
 
@@ -67,14 +68,27 @@ def _claim_matches(report: PreflightReport, level: str) -> bool:
     )
 
 
-def _requires_full_rewrite(report: PreflightReport) -> bool:
+_ICC_DEVICE_FAMILY = {"RGB ": "/DeviceRGB", "CMYK": "/DeviceCMYK", "GRAY": "/DeviceGray"}
+
+
+def _requires_full_rewrite(
+    report: PreflightReport, *, output_intent_family: str | None = "/DeviceRGB"
+) -> bool:
+    """*output_intent_family* defaults to that of the bundled sRGB OutputIntent."""
     repair_codes = {
         "javascript",
+        "forbidden_actions",
         "embedded_files",
         "transparency",
         "digital_signature",
     }
     if any(issue.code in repair_codes for issue in report.issues):
+        return True
+    # PDF/A (19005-1 6.2.3.3, checked with veraPDF): a device colour space is
+    # only allowed when the OutputIntent has the same family; DeviceGray is
+    # allowed with any OutputIntent.
+    allowed = {output_intent_family, "/DeviceGray"}
+    if set(report.features.get("content_device_colors") or ()) - allowed:
         return True
     if int(report.features.get("type0_fonts", 0) or 0) > 0:
         return True
@@ -122,6 +136,15 @@ class ConversionOrchestrator:
             max_mean_error=fidelity_max_mean_error,
             max_changed_pixel_ratio=fidelity_max_changed_pixel_ratio,
         )
+
+    def _refuse_ignored_font(self, backend: object, font_path: str | Path | None) -> None:
+        # The Ghostscript backend does its own font resolution and drops
+        # font_path; running it would silently ignore the user's font.
+        if font_path is not None and backend is self.full:
+            raise ConversionError(
+                f"font_path {font_path} cannot be honoured: the conversion needs the "
+                "Ghostscript full rewrite, which does not use a user font"
+            )
 
     def _validate(self, candidate: Path, level: str) -> ValidationResult | None:
         if not self.validate_output:
@@ -175,7 +198,23 @@ class ConversionOrchestrator:
         policy = get_policy(level)
         input_path = validate_input_file(input_path, max_bytes=self.max_input_bytes)
         output_path = Path(output_path).expanduser().resolve()
+        if output_path.exists() and output_path.samefile(input_path):
+            raise ConversionError(
+                f"Output path is the same file as the input ({input_path}); "
+                "refusing to overwrite the original"
+            )
+        if font_path is not None and not Path(font_path).is_file():
+            raise ConversionError(f"Font file does not exist: {font_path}")
+        if self.validate_output and not self.validator.available():
+            raise ValidatorUnavailableError(
+                "veraPDF is required for validate=True but was not found: "
+                f"{self.validator.executable}"
+            )
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        icc_profile = icc_profile or DEFAULT_ICC_PROFILE
+        output_intent_family = _ICC_DEVICE_FAMILY.get(
+            read_output_intent_profile(str(icc_profile)).color_space
+        )
 
         report = analyze_pdf(
             input_path,
@@ -210,7 +249,9 @@ class ConversionOrchestrator:
                     source_was_encrypted=False,
                 )
 
-        rewrite_required = _requires_full_rewrite(report)
+        rewrite_required = _requires_full_rewrite(
+            report, output_intent_family=output_intent_family
+        )
         if self.backend == "pikepdf" and rewrite_required:
             raise ConversionError(
                 "Preflight found features that cannot be repaired safely by the pikepdf fast path"
@@ -224,7 +265,10 @@ class ConversionOrchestrator:
             selected = self.full if rewrite_required else self.fast
 
         if not selected.available():
-            raise BackendUnavailableError(f"Selected backend '{selected.name}' is unavailable")
+            reason = " (preflight requires a full rewrite)" if rewrite_required else ""
+            raise BackendUnavailableError(
+                f"Selected backend '{selected.name}' is unavailable{reason}"
+            )
 
         fallback_used = False
         fidelity_report: FidelityReport | None = None
@@ -241,6 +285,7 @@ class ConversionOrchestrator:
                 )
 
             candidate = tempdir / "candidate.pdf"
+            self._refuse_ignored_font(selected, font_path)
             try:
                 selected.convert(
                     backend_input,
@@ -254,6 +299,7 @@ class ConversionOrchestrator:
                     raise
                 selected = self.full
                 fallback_used = True
+                self._refuse_ignored_font(selected, font_path)
                 selected.convert(
                     backend_input,
                     candidate,
@@ -267,6 +313,7 @@ class ConversionOrchestrator:
                 if self.backend == "auto" and selected is self.fast and self.full.available():
                     selected = self.full
                     fallback_used = True
+                    self._refuse_ignored_font(selected, font_path)
                     candidate.unlink(missing_ok=True)
                     selected.convert(
                         backend_input,

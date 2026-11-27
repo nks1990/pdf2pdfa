@@ -36,6 +36,9 @@ class _WorkingBackend:
 
 
 class _RejectingValidator:
+    def available(self):
+        return True
+
     def validate(self, path, flavour):
         return ValidationResult(
             compliant=False,
@@ -88,3 +91,31 @@ def test_cli_does_not_offer_plaintext_password_argument():
     assert "--password-file" in result.output
     assert "--password TEXT" not in result.output
     assert "PDF2PDFA_PASSWORD" in result.output
+
+
+def test_cli_convert_success_exits_zero(tmp_path):
+    source = blank_pdf(tmp_path / "source.pdf")
+    output = tmp_path / "output.pdf"
+    result = CliRunner().invoke(cli, ["convert", str(source), str(output)])
+    assert result.exit_code == 0, result.output
+    assert output.is_file()
+    assert output.read_bytes().startswith(b"%PDF-")
+
+
+def test_cli_convert_missing_input_exits_nonzero_without_output(tmp_path):
+    output = tmp_path / "output.pdf"
+    result = CliRunner().invoke(cli, ["convert", str(tmp_path / "missing.pdf"), str(output)])
+    assert result.exit_code != 0
+    assert not output.exists()
+
+
+def test_cli_batch_partial_failure_exits_nonzero_but_keeps_good_output(tmp_path):
+    good = blank_pdf(tmp_path / "good.pdf")
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"this is not a PDF")
+
+    result = CliRunner().invoke(cli, ["batch", str(good), str(bad)])
+
+    assert result.exit_code == 1, result.output
+    assert (tmp_path / "good_pdfa.pdf").is_file()
+    assert not (tmp_path / "bad_pdfa.pdf").exists()

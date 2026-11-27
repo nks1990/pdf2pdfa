@@ -1,12 +1,20 @@
-import os
-import subprocess
 from pathlib import Path
 import shutil
+
+import pikepdf
 import pytest
-from xml.etree import ElementTree
+
 from pdf2pdfa.converter import Converter
+from pdf2pdfa.validator import VeraPDFValidator
 
 DATA_DIR = Path(__file__).parent / 'data'
+
+# Resolved here (full path, incl. verapdf.bat on Windows) so the test does not
+# depend on how VeraPDFValidator resolves a bare command name.
+VERAPDF = shutil.which('verapdf')
+needs_verapdf = pytest.mark.skipif(
+    VERAPDF is None, reason="veraPDF executable 'verapdf' not found on PATH"
+)
 
 
 def test_convert_basic(tmp_path):
@@ -19,28 +27,31 @@ def test_convert_basic(tmp_path):
     assert output_pdf.exists()
 
 
-def test_convert_verapdf(tmp_path):
-    """Run verapdf validation and parse XML output for 0 failures."""
-    if shutil.which('verapdf') is None:
-        pytest.skip('verapdf command not available')
+@needs_verapdf
+@pytest.mark.parametrize('level', ['1b', '2b', '3b'])
+def test_converted_sample_is_verapdf_compliant(tmp_path, level):
+    output_pdf = tmp_path / f'output_{level}.pdf'
+    Converter(level=level).convert(str(DATA_DIR / 'sample.pdf'), str(output_pdf))
 
-    input_pdf = DATA_DIR / 'sample.pdf'
-    output_pdf = tmp_path / 'output.pdf'
+    result = VeraPDFValidator(VERAPDF).validate(output_pdf, level)
 
-    conv = Converter()
-    conv.convert(str(input_pdf), str(output_pdf))
+    # The report must come from the requested flavour's profile, not a default.
+    assert f'PDF/A-{level.upper()}' in result.raw_xml
+    assert result.compliant, f'veraPDF {level} failed rules: {result.failed_rules}'
+    assert result.failed_checks == 0
 
-    cmd = ['verapdf', '--format', 'xml', str(output_pdf)]
-    if os.name == 'nt':
-        cmd = ['cmd', '/c'] + cmd
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
-    if result.stdout.strip():
-        root = ElementTree.fromstring(result.stdout)
-        # Look for failed rules
-        failed = root.findall('.//{http://www.verapdf.org/ValidationProfile}failedChecks')
-        if not failed:
-            failed = root.findall('.//failedChecks')
-        for f in failed:
-            count = int(f.get('failedRules', f.get('count', '0')))
-            assert count == 0, f"verapdf reported {count} failed rules"
+@needs_verapdf
+def test_unconverted_sample_is_not_verapdf_compliant(tmp_path):
+    """Negative control: the same validator call must be able to fail."""
+    # sample.pdf has a broken xref table that veraPDF refuses to parse at all,
+    # so re-save it unchanged in structure to get a well-formed non-PDF/A file.
+    plain_pdf = tmp_path / 'plain.pdf'
+    with pikepdf.open(DATA_DIR / 'sample.pdf') as pdf:
+        pdf.save(plain_pdf)
+
+    result = VeraPDFValidator(VERAPDF).validate(plain_pdf, '1b')
+
+    assert 'PDF/A-1B' in result.raw_xml
+    assert not result.compliant
+    assert result.failed_checks > 0

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pikepdf
 from pikepdf import Pdf, Name, Dictionary, Array, Stream
-from pdf2pdfa.colorspace import sanitize_color_spaces
+from pdf2pdfa.colorspace import normalize_resource_color_spaces
 
 DATA_DIR = Path(__file__).parent / 'data'
 
@@ -32,7 +32,7 @@ def test_device_rgb_replaced_in_xobject(tmp_path):
     rgb_icc = pdf.make_stream(b'\x00' * 128)
     rgb_icc.stream_dict['/N'] = 3
 
-    sanitize_color_spaces(pdf, rgb_icc)
+    normalize_resource_color_spaces(pdf, rgb_icc_stream=rgb_icc)
 
     # Check that DeviceRGB was replaced
     cs = page.Resources['/XObject']['/Im0']['/ColorSpace']
@@ -61,7 +61,7 @@ def test_device_cmyk_replaced_in_xobject(tmp_path):
     rgb_icc = pdf.make_stream(b'\x00' * 128)
     rgb_icc.stream_dict['/N'] = 3
 
-    sanitize_color_spaces(pdf, rgb_icc)
+    normalize_resource_color_spaces(pdf, rgb_icc_stream=rgb_icc)
 
     cs = page.Resources['/XObject']['/Im0']['/ColorSpace']
     assert isinstance(cs, Array)

@@ -139,7 +139,7 @@ def preflight_cmd(
 @click.option("--icc", type=click.Path(dir_okay=False), default=None, help="OutputIntent ICC profile")
 @click.option(
     "--font",
-    type=click.Path(dir_okay=False),
+    type=click.Path(exists=True, dir_okay=False),
     default=None,
     help="Explicit font override for safe simple-font embedding",
 )
@@ -227,7 +227,7 @@ def convert(
 @click.argument("inputs", nargs=-1, type=click.Path(exists=True, dir_okay=False))
 @click.option("--suffix", default="_pdfa", show_default=True, help="Suffix for output files")
 @click.option("--icc", type=click.Path(dir_okay=False), default=None, help="OutputIntent ICC profile")
-@click.option("--font", type=click.Path(dir_okay=False), default=None)
+@click.option("--font", type=click.Path(exists=True, dir_okay=False), default=None)
 @click.option("--level", type=_LEVEL, default="1b", show_default=True)
 @click.option("--backend", type=_BACKEND, default="auto", show_default=True)
 @click.option("--validate", is_flag=True, help="Require veraPDF compliance for every output")
@@ -259,6 +259,8 @@ def batch(
     """Convert multiple PDFs; return non-zero if any file fails."""
     if not inputs:
         raise click.UsageError("No input files specified.")
+    if not suffix:
+        raise click.BadParameter("must not be empty (it would overwrite the inputs)", param_hint="--suffix")
 
     conv = _converter(
         level=level,
@@ -275,6 +277,10 @@ def batch(
     failures = 0
     for inp in inputs:
         source = Path(inp)
+        if source.stem.endswith(suffix):
+            # Most likely an output of a previous batch run matched by the same glob.
+            click.echo(f"SKIPPED {source}: name already ends with suffix '{suffix}'", err=True)
+            continue
         output = source.with_stem(source.stem + suffix)
         try:
             result = conv.convert(source, output, font_path=font, password=password)

@@ -29,16 +29,8 @@ class PreflightReport:
     issues: list[PreflightIssue] = field(default_factory=list)
 
     @property
-    def has_errors(self) -> bool:
-        return any(issue.severity is Severity.ERROR for issue in self.issues)
-
-    @property
     def errors(self) -> list[PreflightIssue]:
         return [issue for issue in self.issues if issue.severity is Severity.ERROR]
-
-    @property
-    def warnings(self) -> list[PreflightIssue]:
-        return [issue for issue in self.issues if issue.severity is Severity.WARNING]
 
     def add(
         self,

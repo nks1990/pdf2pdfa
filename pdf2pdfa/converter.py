@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from importlib.resources import files
 from pathlib import Path
 
 from .fidelity import FidelityMode
+from .icc import DEFAULT_ICC_PROFILE
 from .orchestrator import BackendChoice, ConversionOrchestrator, ConversionResult
 from .preflight import analyze_pdf
 from .profiles import get_policy
@@ -42,7 +42,7 @@ class Converter:
     ) -> None:
         policy = get_policy(level)
         self.level = policy.level
-        self.icc_path = icc_path or str(files(__package__).joinpath("data/sRGB.icc.b64"))
+        self.icc_path = icc_path or DEFAULT_ICC_PROFILE
         self.max_input_bytes = max_input_bytes
         self._orchestrator = ConversionOrchestrator(
             backend=backend,

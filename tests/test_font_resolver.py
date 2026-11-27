@@ -86,10 +86,10 @@ class TestResolveUserOverride:
         result = resolve_font("/Helvetica", str(font_file))
         assert result == str(font_file)
 
-    def test_user_override_missing_falls_through(self):
-        result = resolve_font("/Helvetica", "/nonexistent/path.ttf")
-        # Falls through to system resolution (may or may not find a font)
-        assert result != "/nonexistent/path.ttf"
+    def test_user_override_missing_is_an_error(self):
+        # A missing override must never silently fall through to a system font.
+        with pytest.raises(FileNotFoundError, match="nonexistent"):
+            resolve_font("/Helvetica", "/nonexistent/path.ttf")
 
 
 class TestResolveSystemFonts:
@@ -121,15 +121,15 @@ class TestResolveSystemFonts:
         sans = resolve_font("/Helvetica")
         serif = resolve_font("/Times-Roman")
         mono = resolve_font("/Courier")
-        # At least sans and serif should differ (mono may degrade to sans on some systems)
+        # Each family resolves to its own file; there is no cross-family degradation.
         if sans and serif:
             assert sans != serif
 
 
-class TestResolveDegradation:
-    """Test that degradation works when exact match is missing."""
+class TestResolveNoDegradation:
+    """A missing exact match is None, never a different weight, style or family."""
 
-    def test_missing_bold_degrades_to_normal(self, tmp_path):
+    def test_missing_bold_does_not_degrade_to_normal(self, tmp_path):
         normal_font = tmp_path / "normal.ttf"
         normal_font.write_bytes(b"fake")
 
@@ -139,10 +139,10 @@ class TestResolveDegradation:
 
         with patch("pdf2pdfa.font_resolver._current_platform", return_value="win32"), \
              patch.dict(_SYSTEM_FONTS, {"win32": fake_fonts}):
-            result = resolve_font("/Helvetica-Bold")
-            assert result == str(normal_font)
+            assert resolve_font("/Helvetica") == str(normal_font)
+            assert resolve_font("/Helvetica-Bold") is None
 
-    def test_missing_category_degrades_to_sans(self, tmp_path):
+    def test_missing_category_does_not_degrade_to_sans(self, tmp_path):
         sans_font = tmp_path / "sans.ttf"
         sans_font.write_bytes(b"fake")
 
@@ -152,8 +152,7 @@ class TestResolveDegradation:
 
         with patch("pdf2pdfa.font_resolver._current_platform", return_value="win32"), \
              patch.dict(_SYSTEM_FONTS, {"win32": fake_fonts}):
-            result = resolve_font("/Times-Roman")
-            assert result == str(sans_font)
+            assert resolve_font("/Times-Roman") is None
 
     def test_nothing_available_returns_none(self):
         with patch("pdf2pdfa.font_resolver._current_platform", return_value="win32"), \
