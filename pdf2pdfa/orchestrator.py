@@ -68,6 +68,9 @@ def _claim_matches(report: PreflightReport, level: str) -> bool:
     )
 
 
+# Preflight findings neither backend can repair without losing or exposing content.
+_UNREPAIRABLE = {"unnamed_embedded_files", "hidden_annotations", "missing_appearances"}
+
 _ICC_DEVICE_FAMILY = {"RGB ": "/DeviceRGB", "CMYK": "/DeviceCMYK", "GRAY": "/DeviceGray"}
 
 
@@ -254,6 +257,11 @@ class ConversionOrchestrator:
             raise ConversionError(
                 f"Input has embedded files, which PDF/A-{policy.level} does not permit; "
                 "remove them first or convert to 3b"
+            )
+        refused = [issue.message for issue in report.issues if issue.code in _UNREPAIRABLE]
+        if refused:
+            raise ConversionError(
+                f"Input cannot be made PDF/A-{policy.level} compliant: {' '.join(refused)}"
             )
 
         rewrite_required = _requires_full_rewrite(

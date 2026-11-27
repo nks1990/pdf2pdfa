@@ -53,6 +53,9 @@ _DEVICE_COLOR_OPERATORS = {
 # Action types PDF/A-1 and PDF/A-2 both permit (ISO 19005-1 6.6.1, 19005-2 6.5.1).
 _PERMITTED_ACTIONS = {"/GoTo", "/GoToR", "/Thread", "/URI", "/SubmitForm", "/Named"}
 _PERMITTED_NAMED_ACTIONS = {"/NextPage", "/PrevPage", "/FirstPage", "/LastPage"}
+# Annotation flags Hidden (2) and NoView (32): PDF/A forbids them (19005-1 6.5.3,
+# 19005-2 6.3.2) and clearing them would show what the page hides.
+_ANNOT_HIDDEN_FLAGS = 2 | 32
 
 
 def _collect_device_names(color_space: Any, found: set[str]) -> None:
@@ -121,6 +124,25 @@ def _iter_outline(item: Any, seen: set[tuple[int, int]]) -> Iterable[Any]:
         yield item
         yield from _iter_outline(item.get("/First"), seen)
         item = item.get("/Next")
+
+
+def _iter_embedded_files(pdf: Pdf) -> Iterable[Any]:
+    """File specifications carrying an embedded file (/EF), wherever PDF puts them.
+
+    The EmbeddedFiles name tree, catalog and page /AF arrays, and
+    FileAttachment annotations (/FS) are all checked by veraPDF clause 6.8.
+    """
+    candidates: list[Any] = []
+    names = pdf.Root.get("/Names")
+    if names is not None and names.get("/EmbeddedFiles") is not None:
+        candidates.extend(value for _, value in pikepdf.NameTree(names.EmbeddedFiles).items())
+    candidates.extend(pdf.Root.get("/AF") or [])
+    for page in pdf.pages:
+        candidates.extend(page.obj.get("/AF") or [])
+        candidates.extend(annot.get("/FS") for annot in page.obj.get("/Annots") or [])
+    for filespec in candidates:
+        if isinstance(filespec, pikepdf.Dictionary) and filespec.get("/EF") is not None:
+            yield filespec
 
 
 def _has_javascript_action(obj: Any) -> bool:
@@ -297,7 +319,15 @@ def analyze_pdf(
         root = pdf.Root
         encrypted = bool(getattr(pdf, "is_encrypted", False))
         names = root.get("/Names")
-        attachments = bool(names and names.get("/EmbeddedFiles")) or bool(root.get("/AF"))
+        embedded_files = list(_iter_embedded_files(pdf))
+        attachments = (
+            bool(names and names.get("/EmbeddedFiles")) or bool(root.get("/AF")) or bool(embedded_files)
+        )
+        # 19005-3 6.8 requires a file name in both /F and /UF; with neither there
+        # is no name to copy, and inventing one would misdescribe the file.
+        unnamed_files = sum(
+            1 for spec in embedded_files if spec.get("/F") is None and spec.get("/UF") is None
+        )
         javascript = bool(names and names.get("/JavaScript")) or _has_javascript_action(root)
 
         open_action = root.get("/OpenAction")
@@ -324,6 +354,8 @@ def analyze_pdf(
                     signed = True
 
         annotations = 0
+        hidden_annotations = 0
+        missing_appearances = 0
         seen: set[tuple[int, int]] = set()
         for page in pdf.pages:
             _scan_resources(page.get("/Resources"), state, seen)
@@ -343,9 +375,21 @@ def analyze_pdf(
                 if _has_javascript_action(annot):
                     javascript = True
                 _scan_actions(annot, forbidden_actions)
-                if _name(annot.get("/Subtype")) == "/Widget" and annot.get("/AA") is not None:
+                subtype = _name(annot.get("/Subtype"))
+                if subtype == "/Widget" and annot.get("/AA") is not None:
                     forbidden_actions.add("widget /AA")
+                if int(annot.get("/F", 0)) & _ANNOT_HIDDEN_FLAGS:
+                    hidden_annotations += 1
                 appearance = annot.get("/AP")
+                rect = [float(v) for v in annot.get("/Rect") or (0, 0, 0, 0)]
+                # veraPDF 6.3.3-1 exempts Popup, Link and zero-size annotations.
+                if (
+                    policy.level != "1b"
+                    and appearance is None
+                    and subtype not in ("/Popup", "/Link")
+                    and not (rect[0] == rect[2] and rect[1] == rect[3])
+                ):
+                    missing_appearances += 1
                 if appearance:
                     for value in appearance.values():
                         streams = [value] if isinstance(value, pikepdf.Stream) else (
@@ -415,6 +459,33 @@ def analyze_pdf(
             f"Embedded files are not permitted by PDF/A-{policy.level}.",
             Severity.ERROR,
             repairable=False,
+        )
+    if unnamed_files and policy.allow_embedded_files:
+        report.add(
+            "unnamed_embedded_files",
+            f"{unnamed_files} embedded file(s) have no file name (/F or /UF), "
+            f"which PDF/A-{policy.level} requires.",
+            Severity.ERROR,
+            repairable=False,
+            count=unnamed_files,
+        )
+    if hidden_annotations:
+        report.add(
+            "hidden_annotations",
+            f"{hidden_annotations} annotation(s) are flagged Hidden or NoView; PDF/A forbids "
+            "these flags and clearing them would display what the page hides.",
+            Severity.ERROR,
+            repairable=False,
+            count=hidden_annotations,
+        )
+    if missing_appearances:
+        report.add(
+            "missing_appearances",
+            f"{missing_appearances} annotation(s) have no appearance stream (/AP), which "
+            f"PDF/A-{policy.level} requires; one cannot be generated faithfully.",
+            Severity.ERROR,
+            repairable=False,
+            count=missing_appearances,
         )
     if state["transparency"] and not policy.allow_transparency:
         report.add(

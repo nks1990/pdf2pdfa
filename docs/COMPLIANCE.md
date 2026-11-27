@@ -83,6 +83,14 @@ PDF/A-2 permits features such as transparency that PDF/A-1 does not. Embedded ar
 
 PDF/A-3 permits embedded files. The converter therefore does not automatically classify their mere presence as an error for a `3b` target.
 
+Both routes complete every embedded file specification as clause 6.8 requires: a missing `/F` or `/UF` is copied from the other, a missing `/AFRelationship` becomes `/Unspecified` (the input states no relationship), a missing or malformed MIME `/Subtype` is taken from the file name with Python's built-in `mimetypes` table, or `application/octet-stream` when the name gives none (the value 19005-3 prescribes for an unknown type), and a specification that no `/AF` array lists is added to the catalog `/AF`. A specification with neither `/F` nor `/UF` is refused. Files attached through FileAttachment annotations count as embedded files at every level, so they are refused for `1b` and `2b` like the EmbeddedFiles name tree.
+
+## Annotations and optional content
+
+- Annotations get the Print flag and lose Invisible (and ToggleNoView from PDF/A-2 on); a PDF/A-2/3 Popup without `/F` is left as is, as the standard allows. Annotations flagged Hidden or NoView are refused: PDF/A forbids the flags, and clearing them would display what the page hides.
+- For `2b` and `3b`, an annotation without an appearance stream is refused, except Popup, Link and zero-size annotations, which PDF/A exempts. No appearance is generated: one cannot be derived faithfully in general, and Ghostscript 10.08 either copies the annotation without `/AP` (veraPDF 6.3.3-1 fails) or, for a form widget, drops it.
+- For `2b` and `3b`, optional content configurations get a unique `/Name` when theirs is missing, empty or a duplicate, every OCG is listed in each `/Order`, and `/AS` is removed. The default ON/OFF state of every layer is unchanged; only the event-driven state changes that `/AS` describes are lost, which PDF/A-2 forbids.
+
 Preserving attachment semantics through a full rewrite can be backend-dependent. For workflows where attachments are business-critical, use validation and independently test that the expected attachments remain present.
 
 ## Existing PDF/A files

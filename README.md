@@ -104,6 +104,8 @@ The v4 pipeline is deliberately adaptive:
 | PDF/A-2b | Yes | Allows transparency; uses the v4 profile-aware pipeline. Inputs with embedded files are refused. |
 | PDF/A-3b | Yes | Supports the broader PDF/A-3 feature model, including embedded files. |
 
+Inputs that cannot be made compliant without hiding, exposing or inventing content are refused before any output is written: annotations flagged Hidden or NoView, annotations without an appearance stream (2b/3b; Popup, Link and zero-size ones are exempt), and 3b embedded files with no file name. Missing annotation Print flags, optional content configuration names and 3b embedded-file metadata are repaired; see [docs/COMPLIANCE.md](docs/COMPLIANCE.md).
+
 `pdf2pdfa` distinguishes a **conversion attempt** from a **verified result**. If your workflow requires a compliance guarantee, use `--validate` and treat veraPDF as the authority.
 
 ## Fonts

@@ -17,8 +17,9 @@ import pikepdf
 
 from .._process import run_bounded
 from ..icc import DEFAULT_ICC_PROFILE, read_icc_profile
-from ..preflight import _forbidden_actions
+from ..preflight import _forbidden_actions, _iter_embedded_files
 from .base import BackendResult, BackendUnavailableError, ConversionBackendError
+from .pikepdf_backend import _repair_embedded_files, repair_pdfa_objects
 
 
 def _strip_forbidden_actions(source: Path, target: Path, level: str) -> None:
@@ -58,7 +59,24 @@ def _strip_forbidden_actions(source: Path, target: Path, level: str) -> None:
         names = pdf.Root.get("/Names")
         if names is not None and "/JavaScript" in names:
             del names["/JavaScript"]
+        # pdfwrite copies annotation flags, OC configurations and file
+        # specifications verbatim, so they need the fast path's repairs too.
+        repair_pdfa_objects(pdf, level)
         pdf.save(target)
+
+
+def _repair_output_embedded_files(path: Path) -> None:
+    """Redo the 19005-3 6.8 repair on Ghostscript's own output.
+
+    Ghostscript 10.08 writes an embedded file's MIME /Subtype text/plain as
+    /text#232?plain (measured with both #2f and #2F input escapes), failing
+    veraPDF 6.8-1, and leaves a FileAttachment annotation's file out of /AF.
+    """
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        if next(_iter_embedded_files(pdf), None) is None:
+            return
+        _repair_embedded_files(pdf)
+        pdf.save(path)
 
 
 def _ps_escape(value: str) -> str:
@@ -219,6 +237,13 @@ class GhostscriptBackend:
                 raise ConversionBackendError(
                     f"Ghostscript PDF/A conversion failed (exit {completed.returncode}): {diagnostic[-4000:]}"
                 )
+            if part == "3":
+                try:
+                    _repair_output_embedded_files(output_path)
+                except pikepdf.PdfError as exc:
+                    raise ConversionBackendError(
+                        f"Could not repair embedded files in Ghostscript output: {exc}"
+                    ) from exc
 
             return BackendResult(
                 backend=self.name,

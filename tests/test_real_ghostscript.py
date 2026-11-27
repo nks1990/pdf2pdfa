@@ -213,19 +213,14 @@ def test_non_ascii_input_temp_dir_and_icc_paths(tmp_path, monkeypatch):
 
 
 def test_validate_falls_back_from_noncompliant_fast_path(tmp_path):
-    # An annotation without /F: preflight lets it through, pikepdf keeps it,
-    # veraPDF rejects it (6.5.3), Ghostscript's rewrite fixes it.
-    def square(pdf):
-        appearance = _form(pdf, b"1 0 0 rg 0 0 50 50 re f", [0, 0, 50, 50])
-        pdf.pages[0].obj["/Annots"] = Array([pdf.make_indirect(Dictionary(
-            Type=Name.Annot, Subtype=Name.Square, Rect=[400, 400, 450, 450],
-            AP=Dictionary(N=appearance),
-        ))])
-
-    source = _page(tmp_path / "in.pdf", b"0.5 g 100 100 200 200 re f", build=square)
+    # An ExtGState /TR (here Identity, so rendering is unchanged): preflight lets
+    # it through, pikepdf keeps it, veraPDF rejects it (6.2.8-1), Ghostscript's
+    # rewrite fixes it.
+    resources = Dictionary(ExtGState=Dictionary(G0=Dictionary(TR=Name.Identity)))
+    source = _page(tmp_path / "in.pdf", b"/G0 gs 0.5 g 100 100 200 200 re f", resources)
     fast = tmp_path / "fast.pdf"
     Converter(level="1b", backend="pikepdf").convert(source, fast)
-    assert "6.5.3-2" in VeraPDFValidator().validate(fast, "1b").failed_rules
+    assert "6.2.8-1" in VeraPDFValidator().validate(fast, "1b").failed_rules
 
     result = _convert(tmp_path, source, "1b", validate=True, fidelity="strict")
     assert (result.backend, result.fallback_used) == ("ghostscript", True)
