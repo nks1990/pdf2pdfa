@@ -100,8 +100,8 @@ The v4 pipeline is deliberately adaptive:
 
 | Profile | Supported | Notes |
 |---|---:|---|
-| PDF/A-1b | Yes | Transparency and embedded files require repair/removal according to the profile policy. |
-| PDF/A-2b | Yes | Allows transparency; uses the v4 profile-aware pipeline. |
+| PDF/A-1b | Yes | Transparency is flattened by the Ghostscript rewrite. Inputs with embedded files are refused. |
+| PDF/A-2b | Yes | Allows transparency; uses the v4 profile-aware pipeline. Inputs with embedded files are refused. |
 | PDF/A-3b | Yes | Supports the broader PDF/A-3 feature model, including embedded files. |
 
 `pdf2pdfa` distinguishes a **conversion attempt** from a **verified result**. If your workflow requires a compliance guarantee, use `--validate` and treat veraPDF as the authority.

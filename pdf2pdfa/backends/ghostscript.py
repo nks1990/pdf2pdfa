@@ -13,9 +13,52 @@ import shutil
 import subprocess
 import tempfile
 
+import pikepdf
+
 from .._process import run_bounded
 from ..icc import DEFAULT_ICC_PROFILE, read_icc_profile
+from ..preflight import _forbidden_actions
 from .base import BackendResult, BackendUnavailableError, ConversionBackendError
+
+
+def _strip_forbidden_actions(source: Path, target: Path, level: str) -> None:
+    """Write *source* to *target* without the actions PDF/A forbids.
+
+    Ghostscript 10.08 pdfwrite copies annotation /A and /AA actions verbatim
+    (JavaScript, Named Print, Hide, ResetForm, ImportData, ...), so its PDF/A
+    output failed veraPDF 6.6.1 / 6.5.1. An action entry is removed whole when
+    its /Next chain holds any forbidden action, the same test preflight uses.
+    """
+
+    def forbidden(action) -> bool:
+        found: set[str] = set()
+        _forbidden_actions(action, found)
+        return bool(found)
+
+    with pikepdf.open(source) as pdf:
+        holders = [obj for obj in pdf.objects if isinstance(obj, pikepdf.Dictionary)]
+        for page in pdf.pages:  # direct annotation dictionaries are not in pdf.objects
+            holders.extend(a for a in page.obj.get("/Annots", []) if a.objgen == (0, 0))
+        for obj in holders:
+            for key in ("/A", "/OpenAction"):
+                if key in obj and forbidden(obj[key]):
+                    del obj[key]
+            aa = obj.get("/AA")
+            if isinstance(aa, pikepdf.Dictionary):
+                for trigger in list(aa.keys()):
+                    if forbidden(aa[trigger]):
+                        del aa[trigger]
+        # Catalog /AA is forbidden by every part; page /AA from PDF/A-2 on.
+        if "/AA" in pdf.Root:
+            del pdf.Root["/AA"]
+        if level[0] != "1":
+            for page in pdf.pages:
+                if "/AA" in page.obj:
+                    del page.obj["/AA"]
+        names = pdf.Root.get("/Names")
+        if names is not None and "/JavaScript" in names:
+            del names["/JavaScript"]
+        pdf.save(target)
 
 
 def _ps_escape(value: str) -> str:
@@ -125,6 +168,13 @@ class GhostscriptBackend:
                 ),
                 encoding="ascii",
             )
+            sanitized = tempdir / "input.pdf"
+            try:
+                _strip_forbidden_actions(input_path, sanitized, level)
+            except pikepdf.PdfError as exc:
+                raise ConversionBackendError(
+                    f"Could not prepare {input_path} for Ghostscript: {exc}"
+                ) from exc
 
             # Write straight to output_path: moving a file out of the system temp
             # dir fails across volumes (WinError 17 / EXDEV). The orchestrator
@@ -147,7 +197,7 @@ class GhostscriptBackend:
                 f"--permit-file-read={materialized_icc}",
                 f"-sOutputFile={output_path}",
                 str(definition),
-                str(input_path),
+                str(sanitized),
             ]
             try:
                 completed = run_bounded(cmd, self.timeout)

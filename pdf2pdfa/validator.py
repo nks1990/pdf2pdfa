@@ -55,9 +55,11 @@ def parse_verapdf_xml(xml_text: str, flavour: str) -> ValidationResult:
             failed_checks = int(node.attrib.get("failedChecks", node.attrib.get("failedRules", "0")) or 0)
             passed_checks = int(node.attrib.get("passedChecks", "0") or 0)
         elif local == "rule" and node.attrib.get("status", "").lower() == "failed":
-            rule_id = node.attrib.get("specification") or node.attrib.get("clause") or node.attrib.get("testNumber")
-            if rule_id:
-                failed_rules.append(rule_id)
+            # veraPDF puts the whole standard in @specification; the rule is clause-testNumber.
+            clause = node.attrib.get("clause")
+            test = node.attrib.get("testNumber")
+            if clause:
+                failed_rules.append(f"{clause}-{test}" if test else clause)
 
     return ValidationResult(
         compliant=compliant,

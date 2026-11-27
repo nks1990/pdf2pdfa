@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 
+import pikepdf
 import pytest
 
 from pdf2pdfa.backends.base import ConversionBackendError
@@ -52,8 +53,11 @@ def _record(launcher: Path) -> dict:
 
 
 def _source(tmp_path: Path) -> Path:
+    # A parseable PDF: the backend strips forbidden actions with pikepdf first.
     source = tmp_path / "in.pdf"
-    source.write_bytes(b"%PDF-placeholder")
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page()
+    pdf.save(source)
     return source
 
 

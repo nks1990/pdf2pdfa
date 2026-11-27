@@ -111,6 +111,18 @@ def _scan_actions(obj: Any, found: set[str]) -> None:
             _forbidden_actions(candidate, found)
 
 
+def _iter_outline(item: Any, seen: set[tuple[int, int]]) -> Iterable[Any]:
+    """Outline items depth-first; a /Next or /First cycle revisits an objgen."""
+    while isinstance(item, pikepdf.Dictionary):
+        if item.objgen != (0, 0):
+            if item.objgen in seen:
+                return
+            seen.add(item.objgen)
+        yield item
+        yield from _iter_outline(item.get("/First"), seen)
+        item = item.get("/Next")
+
+
 def _has_javascript_action(obj: Any) -> bool:
     if obj is None:
         return False
@@ -296,6 +308,10 @@ def analyze_pdf(
         if root.get("/AA") is not None:
             # ISO 19005-1 6.6.2 / 19005-2 6.5.2: no catalog additional-actions.
             forbidden_actions.add("catalog /AA")
+        outlines = root.get("/Outlines")
+        if isinstance(outlines, pikepdf.Dictionary):
+            for item in _iter_outline(outlines.get("/First"), set()):
+                _scan_actions(item, forbidden_actions)
 
         acroform = root.get("/AcroForm")
         signed = False
@@ -398,7 +414,7 @@ def analyze_pdf(
             "embedded_files",
             f"Embedded files are not permitted by PDF/A-{policy.level}.",
             Severity.ERROR,
-            repairable=True,
+            repairable=False,
         )
     if state["transparency"] and not policy.allow_transparency:
         report.add(

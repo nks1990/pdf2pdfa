@@ -1,0 +1,295 @@
+"""The Ghostscript full-rewrite route, run for real and judged by veraPDF.
+
+Skipped unless both Ghostscript (gs/gswin*c) and veraPDF are found on PATH.
+"""
+
+from __future__ import annotations
+
+from importlib.resources import files
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+from pikepdf import Array, Dictionary, Name, Pdf, String
+
+import pdf2pdfa._process as process_module
+from pdf2pdfa import Converter
+from pdf2pdfa.backends import ConversionBackendError, GhostscriptBackend
+from pdf2pdfa.icc import read_icc_profile
+from pdf2pdfa.orchestrator import ConversionError
+from pdf2pdfa.validator import VeraPDFValidator
+
+GS = GhostscriptBackend._discover()
+pytestmark = pytest.mark.skipif(
+    GS is None or not VeraPDFValidator().available(),
+    reason="needs real Ghostscript and veraPDF on PATH",
+)
+
+
+def _page(path: Path, content: bytes, resources: Dictionary | None = None, build=None) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(content)
+    pdf.pages[0].obj["/Resources"] = resources if resources is not None else Dictionary()
+    if build is not None:
+        build(pdf)
+    pdf.save(path)
+    return path
+
+
+def _form(pdf: Pdf, content: bytes, bbox: list[int], resources: Dictionary | None = None):
+    form = pdf.make_stream(content)
+    form["/Type"] = Name.XObject
+    form["/Subtype"] = Name.Form
+    form["/BBox"] = Array(bbox)
+    if resources is not None:
+        form["/Resources"] = resources
+    return form
+
+
+def _assert_compliant(path: Path, level: str) -> None:
+    result = VeraPDFValidator().validate(path, level)
+    assert result.compliant, result.failed_rules
+
+
+def _convert(tmp_path: Path, source: Path, level: str, **kwargs):
+    output = tmp_path / f"out-{level}.pdf"
+    result = Converter(level=level, **kwargs).convert(source, output)
+    _assert_compliant(output, level)
+    return result
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cmyk_operator_with_srgb_intent(tmp_path, level):
+    source = _page(tmp_path / "in.pdf", b"0 0 0 1 k 100 100 200 200 re f")
+    assert _convert(tmp_path, source, level).backend == "ghostscript"
+
+
+def test_transparency_is_flattened_for_1b(tmp_path):
+    def group(pdf):
+        pdf.pages[0].obj["/Group"] = Dictionary(S=Name.Transparency, CS=Name.DeviceRGB)
+
+    source = _page(
+        tmp_path / "in.pdf",
+        b"/G0 gs 1 0 0 rg 100 100 200 200 re f 0 0 1 rg 200 200 200 200 re f",
+        Dictionary(ExtGState=Dictionary(G0=Dictionary(BM=Name.Multiply, ca=0.5))),
+        group,
+    )
+    assert _convert(tmp_path, source, "1b").backend == "ghostscript"
+
+
+def _link(pdf: Pdf, **entries):
+    appearance = _form(pdf, b"1 0 0 rg 0 0 100 100 re f", [0, 0, 100, 100])
+    return pdf.make_indirect(
+        Dictionary(
+            Type=Name.Annot, Subtype=Name.Link, Rect=[350, 350, 450, 450], F=4,
+            Border=[0, 0, 0], AP=Dictionary(N=appearance), **entries,
+        )
+    )
+
+
+def _outline(pdf: Pdf, action) -> None:
+    root = pdf.make_indirect(Dictionary(Type=Name.Outlines, Count=1))
+    item = pdf.make_indirect(Dictionary(Title=String("o"), Parent=root, A=action))
+    root["/First"] = root["/Last"] = item
+    pdf.Root["/Outlines"] = root
+
+
+_JS = Dictionary(S=Name.JavaScript, JS=String("app.alert(1)"))
+_PRINT = Dictionary(S=Name.Named, N=Name.Print)
+_URI = Dictionary(S=Name.URI, URI=String("http://example.invalid"))
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda pdf: pdf.pages[0].obj.__setitem__("/Annots", Array([_link(pdf, A=_JS)])),
+        lambda pdf: pdf.pages[0].obj.__setitem__("/Annots", Array([_link(pdf, A=_PRINT)])),
+        lambda pdf: pdf.pages[0].obj.__setitem__(
+            "/Annots", Array([_link(pdf, A=_URI, AA=Dictionary(E=_JS))])
+        ),
+        lambda pdf: _outline(pdf, _JS),
+        lambda pdf: _outline(pdf, _PRINT),
+    ],
+    ids=["link-js", "link-named-print", "link-aa-js", "outline-js", "outline-named-print"],
+)
+def test_forbidden_actions_are_removed(tmp_path, build, level):
+    # Ghostscript 10.08 copies these actions verbatim (veraPDF 6.6.1 / 6.5.1).
+    source = _page(tmp_path / "in.pdf", b"0.5 g 100 100 200 200 re f", build=build)
+    assert _convert(tmp_path, source, level).backend == "ghostscript"
+
+
+def test_launch_link_keeps_its_appearance(tmp_path):
+    """Ghostscript drops a Launch link whole, appearance included; we drop only the action."""
+    launch = Dictionary(S=Name.Launch, F=String("calc.exe"))
+    source = _page(
+        tmp_path / "in.pdf",
+        b"0.5 g 100 100 200 200 re f",
+        build=lambda pdf: pdf.pages[0].obj.__setitem__("/Annots", Array([_link(pdf, A=launch)])),
+    )
+    result = _convert(tmp_path, source, "1b", fidelity="strict")
+    assert result.fidelity.passed
+    with Pdf.open(result.output_path) as out:
+        (link,) = out.pages[0].Annots
+        assert "/A" not in link and "/AP" in link
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_embedded_files_are_refused_below_3b(tmp_path, level):
+    def attach(pdf):
+        pdf.attachments["a.txt"] = b"hello"
+
+    source = _page(tmp_path / "in.pdf", b"0 0 0 1 k 100 100 200 200 re f", build=attach)
+    output = tmp_path / "out.pdf"
+    with pytest.raises(ConversionError, match="embedded files"):
+        Converter(level=level).convert(source, output)
+    assert not output.exists()
+
+
+def test_type0_cid_font(tmp_path):
+    fontTools = pytest.importorskip("fontTools.ttLib")
+    ttf = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"
+    if not ttf.is_file():
+        pytest.skip("needs a local TrueType font (arial.ttf)")
+    font_file = fontTools.TTFont(str(ttf))
+    gids = [font_file.getGlyphID(font_file.getBestCmap()[ord(c)]) for c in "Hello CID"]
+
+    def type0(pdf):
+        descriptor = pdf.make_indirect(
+            Dictionary(
+                Type=Name.FontDescriptor, FontName=Name("/ArialMT"), Flags=32,
+                FontBBox=[-665, -325, 2000, 1040], ItalicAngle=0, Ascent=905,
+                Descent=-212, CapHeight=716, StemV=80,
+                FontFile2=pdf.make_stream(ttf.read_bytes()),
+            )
+        )
+        cid = Dictionary(
+            Type=Name.Font, Subtype=Name.CIDFontType2, BaseFont=Name("/ArialMT"),
+            CIDSystemInfo=Dictionary(Registry=String("Adobe"), Ordering=String("Identity"), Supplement=0),
+            FontDescriptor=descriptor, CIDToGIDMap=Name.Identity,
+        )
+        font = Dictionary(
+            Type=Name.Font, Subtype=Name.Type0, BaseFont=Name("/ArialMT"),
+            Encoding=Name("/Identity-H"), DescendantFonts=Array([pdf.make_indirect(cid)]),
+        )
+        pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F1=pdf.make_indirect(font)))
+
+    text = "".join(f"{g:04X}" for g in gids).encode()
+    source = _page(tmp_path / "in.pdf", b"BT /F1 36 Tf 72 600 Td <" + text + b"> Tj ET", build=type0)
+    assert _convert(tmp_path, source, "2b").backend == "ghostscript"
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_unembedded_helvetica_in_form_falls_back_to_ghostscript(tmp_path, level):
+    def helvetica_form(pdf):
+        font = pdf.make_indirect(Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+        form = _form(
+            pdf, b"BT /F1 24 Tf 72 700 Td (Hello form) Tj ET", [0, 0, 612, 792],
+            Dictionary(Font=Dictionary(F1=font)),
+        )
+        pdf.pages[0].obj["/Resources"] = Dictionary(XObject=Dictionary(X0=form))
+
+    source = _page(tmp_path / "in.pdf", b"/X0 Do", build=helvetica_form)
+    result = _convert(tmp_path, source, level)
+    assert (result.backend, result.fallback_used) == ("ghostscript", True)
+
+
+def test_non_ascii_input_temp_dir_and_icc_paths(tmp_path, monkeypatch):
+    folder = tmp_path / "città é"
+    folder.mkdir()
+    temp = tmp_path / "temp città é"
+    temp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp))  # PDFA_def.ps and ICC copy land here
+    icc = folder / "profilo città é.icc"
+    icc.write_bytes(read_icc_profile(Path(str(files("pdf2pdfa").joinpath("data/sRGB.icc.b64")))).data)
+    source = _page(folder / "città é.pdf", b"0 0 0 1 k 100 100 200 200 re f")
+    output = folder / "uscita é.pdf"
+    result = Converter(level="2b").convert(source, output, icc_profile=icc)
+    assert result.backend == "ghostscript"
+    _assert_compliant(output, "2b")
+
+
+def test_validate_falls_back_from_noncompliant_fast_path(tmp_path):
+    # An annotation without /F: preflight lets it through, pikepdf keeps it,
+    # veraPDF rejects it (6.5.3), Ghostscript's rewrite fixes it.
+    def square(pdf):
+        appearance = _form(pdf, b"1 0 0 rg 0 0 50 50 re f", [0, 0, 50, 50])
+        pdf.pages[0].obj["/Annots"] = Array([pdf.make_indirect(Dictionary(
+            Type=Name.Annot, Subtype=Name.Square, Rect=[400, 400, 450, 450],
+            AP=Dictionary(N=appearance),
+        ))])
+
+    source = _page(tmp_path / "in.pdf", b"0.5 g 100 100 200 200 re f", build=square)
+    fast = tmp_path / "fast.pdf"
+    Converter(level="1b", backend="pikepdf").convert(source, fast)
+    assert "6.5.3-2" in VeraPDFValidator().validate(fast, "1b").failed_rules
+
+    result = _convert(tmp_path, source, "1b", validate=True, fidelity="strict")
+    assert (result.backend, result.fallback_used) == ("ghostscript", True)
+    assert result.validation.compliant and result.fidelity.passed
+
+
+def test_strict_fidelity_refuses_rasterized_transparency(tmp_path):
+    # 1b flattening rasterizes the page; edge pixels move beyond the tolerance.
+    def group(pdf):
+        pdf.pages[0].obj["/Group"] = Dictionary(S=Name.Transparency, CS=Name.DeviceRGB)
+
+    source = _page(
+        tmp_path / "in.pdf",
+        b"/G0 gs 1 0 0 rg 100 100 200 200 re f 0 0 1 rg 200 200 200 200 re f",
+        Dictionary(ExtGState=Dictionary(G0=Dictionary(BM=Name.Multiply, ca=0.5))),
+        group,
+    )
+    output = tmp_path / "out.pdf"
+    with pytest.raises(ConversionError, match="Visual fidelity check failed"):
+        Converter(level="1b", validate=True, fidelity="strict").convert(source, output)
+    assert not output.exists()
+
+
+def test_timeout_kills_real_ghostscript(tmp_path, monkeypatch):
+    pdf = Pdf.new()
+    rects = b" ".join(b"%d %d 5 5 re f" % (i % 3000, (i * 7) % 3000) for i in range(3000))
+    for _ in range(300):
+        pdf.add_blank_page(page_size=(3000, 3000))
+        pdf.pages[-1].obj["/Contents"] = pdf.make_stream(b"0 0 0 1 k " + rects)
+    source = tmp_path / "heavy.pdf"
+    pdf.save(source)
+
+    pids: list[int] = []
+
+    class RecordingPopen(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if args[0][0] == GS:  # the timeout's own taskkill is a Popen too
+                pids.append(self.pid)
+
+    monkeypatch.setattr(process_module.subprocess, "Popen", RecordingPopen)
+    with pytest.raises(ConversionBackendError, match="timed out after 1s"):
+        GhostscriptBackend(GS, timeout=1).convert(source, tmp_path / "out.pdf", level="1b")
+    monkeypatch.undo()
+
+    (pid,) = pids
+    if os.name == "nt":
+        listing = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        assert f'"{pid}"' not in listing
+    else:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+def test_cli_convert_with_ghostscript_and_validate(tmp_path):
+    source = _page(tmp_path / "in.pdf", b"0 0 0 1 k 100 100 200 200 re f")
+    output = tmp_path / "out.pdf"
+    completed = subprocess.run(
+        [sys.executable, "-m", "pdf2pdfa", "convert", str(source), str(output),
+         "--level", "2b", "--ghostscript", GS, "--validate"],
+        capture_output=True, text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    _assert_compliant(output, "2b")

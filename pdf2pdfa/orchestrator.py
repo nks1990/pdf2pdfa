@@ -78,7 +78,6 @@ def _requires_full_rewrite(
     repair_codes = {
         "javascript",
         "forbidden_actions",
-        "embedded_files",
         "transparency",
         "digital_signature",
     }
@@ -249,6 +248,14 @@ class ConversionOrchestrator:
                     source_was_encrypted=False,
                 )
 
+        if any(issue.code == "embedded_files" for issue in report.issues):
+            # Neither backend removes attachments: Ghostscript 10.08 copies them
+            # through and its output failed veraPDF (1b 6.1.11, 2b 6.8).
+            raise ConversionError(
+                f"Input has embedded files, which PDF/A-{policy.level} does not permit; "
+                "remove them first or convert to 3b"
+            )
+
         rewrite_required = _requires_full_rewrite(
             report, output_intent_family=output_intent_family
         )
@@ -326,7 +333,8 @@ class ConversionOrchestrator:
                 if validation is not None and not validation.compliant:
                     raise ConversionError(
                         f"Candidate is not compliant with PDF/A-{policy.level}: "
-                        f"{validation.failed_checks} veraPDF check(s) failed"
+                        f"{validation.failed_checks} veraPDF check(s) failed "
+                        f"({', '.join(validation.failed_rules)})"
                     )
 
             if not candidate.is_file() or candidate.stat().st_size == 0:
