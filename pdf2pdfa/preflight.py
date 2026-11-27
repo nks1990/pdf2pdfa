@@ -56,6 +56,15 @@ _PERMITTED_NAMED_ACTIONS = {"/NextPage", "/PrevPage", "/FirstPage", "/LastPage"}
 # Annotation flags Hidden (2) and NoView (32): PDF/A forbids them (19005-1 6.5.3,
 # 19005-2 6.3.2) and clearing them would show what the page hides.
 _ANNOT_HIDDEN_FLAGS = 2 | 32
+# Annotation subtypes PDF/A permits (19005-1 6.5.2, 19005-2 6.3.1), measured
+# one by one with veraPDF 1.26; any other subtype, including unknown ones, fails.
+_ANNOT_SUBTYPES_1 = {
+    "/Text", "/Link", "/FreeText", "/Line", "/Square", "/Circle", "/Highlight", "/Underline",
+    "/Squiggly", "/StrikeOut", "/Stamp", "/Ink", "/Popup", "/Widget", "/PrinterMark", "/TrapNet",
+}
+_ANNOT_SUBTYPES_2 = _ANNOT_SUBTYPES_1 | {
+    "/Polygon", "/PolyLine", "/Caret", "/FileAttachment", "/Watermark", "/Redact",
+}
 
 
 def _collect_device_names(color_space: Any, found: set[str]) -> None:
@@ -68,8 +77,29 @@ def _collect_device_names(color_space: Any, found: set[str]) -> None:
             _collect_device_names(item, found)
 
 
-def _scan_content(owner: Any, found: set[str]) -> None:
-    """Record device colour set directly by a content stream (page or form)."""
+def _optional_content_hides(pdf: Pdf) -> bool:
+    """True when the default optional-content view may hide content (PDF 32000 8.11.4).
+
+    Only then does deleting /OCProperties (PDF/A-1 forbids it) change what is shown.
+    """
+    properties = pdf.Root.get("/OCProperties")
+    if properties is None:
+        return False
+    default = properties.get("/D")
+    if default is not None and (
+        default.get("/OFF") or _name(default.get("/BaseState")) == "/OFF" or default.get("/AS")
+    ):
+        return True
+    # A membership dictionary can hide content even when every group is ON (/P /AllOff).
+    return any(
+        isinstance(obj, pikepdf.Dictionary) and _name(obj.get("/Type")) == "/OCMD"
+        for obj in pdf.objects
+    )
+
+
+def _scan_content(owner: Any, state: dict[str, Any]) -> None:
+    """Record device colour and interpolated inline images in a content stream."""
+    found = state["content_device_colors"]
     for operands, operator in pikepdf.parse_content_stream(owner):
         op = str(operator)
         if op in _DEVICE_COLOR_OPERATORS:
@@ -77,7 +107,10 @@ def _scan_content(owner: Any, found: set[str]) -> None:
         elif op in ("cs", "CS") and operands:
             _collect_device_names(operands[0], found)
         elif op == "INLINE IMAGE":
-            _collect_device_names(operands[0].obj.get("/ColorSpace"), found)
+            image = operands[0].obj
+            _collect_device_names(image.get("/ColorSpace"), found)
+            if image.get("/Interpolate") or image.get("/I"):
+                state["inline_interpolate"] = True
 
 
 def _forbidden_actions(action: Any, found: set[str]) -> None:
@@ -240,6 +273,12 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
                 _name(mode) not in ("/Normal", "/Compatible") for mode in blend_modes
             ):
                 state["transparency"] = True
+            # 19005-1 6.2.8 / 19005-2 6.2.5. Identity TR/TR2 are no-ops the
+            # backends delete; any other transfer function changes the colours.
+            if _name(graphic_state.get("/TR", "/Identity")) != "/Identity" or _name(
+                graphic_state.get("/TR2", "/Default")
+            ) not in ("/Identity", "/Default"):
+                state["transfer_functions"] = True
 
     shadings = resources.get("/Shading")
     if shadings:
@@ -281,7 +320,7 @@ def _scan_form(form: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> 
         return
     seen.add(form.objgen)
     _scan_resources(form.get("/Resources"), state, seen)
-    _scan_content(form, state["content_device_colors"])
+    _scan_content(form, state)
 
 
 def analyze_pdf(
@@ -312,6 +351,8 @@ def analyze_pdf(
         # inline images, bases/alternates of array colour spaces.
         "content_device_colors": set(),
         "transparency": False,
+        "inline_interpolate": False,
+        "transfer_functions": False,
     }
     forbidden_actions: set[str] = set()
 
@@ -352,14 +393,19 @@ def analyze_pdf(
                     forbidden_actions.add("form field /AA")
                 if _name(field.get("/FT")) == "/Sig" and field.get("/V") is not None:
                     signed = True
+        need_appearances = bool(acroform and acroform.get("/NeedAppearances"))
+        hidden_optional_content = policy.level == "1b" and _optional_content_hides(pdf)
 
         annotations = 0
         hidden_annotations = 0
         missing_appearances = 0
+        translucent_annotations = 0
+        forbidden_subtypes: set[str] = set()
+        permitted_subtypes = _ANNOT_SUBTYPES_1 if policy.level == "1b" else _ANNOT_SUBTYPES_2
         seen: set[tuple[int, int]] = set()
         for page in pdf.pages:
             _scan_resources(page.get("/Resources"), state, seen)
-            _scan_content(page, state["content_device_colors"])
+            _scan_content(page, state)
             group = page.get("/Group")
             if group and _name(group.get("/S")) == "/Transparency":
                 state["transparency"] = True
@@ -375,11 +421,15 @@ def analyze_pdf(
                 if _has_javascript_action(annot):
                     javascript = True
                 _scan_actions(annot, forbidden_actions)
-                subtype = _name(annot.get("/Subtype"))
+                subtype = _name(annot.get("/Subtype")) if "/Subtype" in annot else "(no /Subtype)"
                 if subtype == "/Widget" and annot.get("/AA") is not None:
                     forbidden_actions.add("widget /AA")
                 if int(annot.get("/F", 0)) & _ANNOT_HIDDEN_FLAGS:
                     hidden_annotations += 1
+                if subtype and subtype not in permitted_subtypes:
+                    forbidden_subtypes.add(subtype)
+                if policy.level == "1b" and float(annot.get("/CA", 1)) < 1:
+                    translucent_annotations += 1
                 appearance = annot.get("/AP")
                 rect = [float(v) for v in annot.get("/Rect") or (0, 0, 0, 0)]
                 # veraPDF 6.3.3-1 exempts Popup, Link and zero-size annotations.
@@ -415,6 +465,7 @@ def analyze_pdf(
             "javascript": javascript,
             "attachments": attachments,
             "transparency": bool(state["transparency"]),
+            "inline_image_interpolate": bool(state["inline_interpolate"]),
             "annotations": annotations,
             "fonts_total": state["fonts_total"],
             "fonts_unembedded": state["fonts_unembedded"],
@@ -486,6 +537,49 @@ def analyze_pdf(
             Severity.ERROR,
             repairable=False,
             count=missing_appearances,
+        )
+    if forbidden_subtypes:
+        report.add(
+            "forbidden_annotations",
+            f"Annotation types not permitted by PDF/A-{policy.level}: "
+            f"{', '.join(sorted(forbidden_subtypes))}; removing them would delete content.",
+            Severity.ERROR,
+            repairable=False,
+            subtypes=sorted(forbidden_subtypes),
+        )
+    if translucent_annotations:
+        report.add(
+            "annotation_transparency",
+            f"{translucent_annotations} annotation(s) have a constant opacity (/CA) below 1, "
+            "which PDF/A-1 forbids; making them opaque can cover page content. "
+            "PDF/A-2b permits it.",
+            Severity.ERROR,
+            repairable=False,
+            count=translucent_annotations,
+        )
+    if need_appearances:
+        report.add(
+            "need_appearances",
+            "The form sets /NeedAppearances, which PDF/A forbids; its stored field "
+            "appearances may not show the field values, and the full rewrite deletes the form.",
+            Severity.ERROR,
+            repairable=False,
+        )
+    if state["transfer_functions"]:
+        report.add(
+            "transfer_functions",
+            f"A graphics state uses a transfer function (/TR or /TR2), which PDF/A-{policy.level} "
+            "forbids; removing it changes the rendered colours.",
+            Severity.ERROR,
+            repairable=False,
+        )
+    if hidden_optional_content:
+        report.add(
+            "hidden_optional_content",
+            "Optional content is hidden in the default view; PDF/A-1 forbids optional "
+            "content and removing it would show the hidden layers. PDF/A-2b permits it.",
+            Severity.ERROR,
+            repairable=False,
         )
     if state["transparency"] and not policy.allow_transparency:
         report.add(

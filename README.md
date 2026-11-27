@@ -24,7 +24,7 @@ pip install "pdf2pdfa[fidelity]"
 
 ### Optional external tools
 
-- **veraPDF** — required only when `--validate` / `validate=True` is used. A failed validation blocks publication.
+- **veraPDF** — used by default whenever it is found on `PATH` (or at `--verapdf`): every output is validated and a failed validation blocks publication. Without veraPDF the default publishes an unvalidated candidate (`result.validation is None`; the CLI prints `UNVERIFIED` and a one-line note on stderr). `--validate` / `validate=True` makes veraPDF mandatory; `--no-validate` / `validate=False` never validates.
 - **Ghostscript** — used by the full-rewrite fallback for difficult inputs and by visual fidelity rendering. It is intentionally not bundled; install and license it separately for your environment.
 - **Pillow** — installed by the `fidelity` extra and used to compare rendered pages.
 
@@ -86,7 +86,7 @@ The v4 pipeline is deliberately adaptive:
 1. **Preflight** — detects signatures, encryption, JavaScript/actions, embedded files, transparency, font complexity, device color spaces and existing PDF/A claims.
 2. **Plan** — selects the conservative pikepdf fast path when object-level repair is considered safe, otherwise selects the Ghostscript rewrite backend.
 3. **Convert** — works in a private temporary area. Encrypted inputs are decrypted in-process; passwords are never forwarded to Ghostscript.
-4. **Validate** — when requested, veraPDF validates the exact requested flavour (`1b`, `2b`, `3b`). A non-compliant candidate is not published.
+4. **Validate** — by default whenever veraPDF is available (always with `validate=True`, never with `validate=False`), veraPDF validates the exact requested flavour (`1b`, `2b`, `3b`). A non-compliant candidate is not published.
 5. **Fidelity** — optional `warn` or `strict` raster comparison checks page count, geometry and rendered appearance.
 6. **Atomic publish** — only the final candidate is moved into the requested output path. A failed conversion does not destroy an existing output file.
 
@@ -104,9 +104,9 @@ The v4 pipeline is deliberately adaptive:
 | PDF/A-2b | Yes | Allows transparency; uses the v4 profile-aware pipeline. Inputs with embedded files are refused. |
 | PDF/A-3b | Yes | Supports the broader PDF/A-3 feature model, including embedded files. |
 
-Inputs that cannot be made compliant without hiding, exposing or inventing content are refused before any output is written: annotations flagged Hidden or NoView, annotations without an appearance stream (2b/3b; Popup, Link and zero-size ones are exempt), and 3b embedded files with no file name. Missing annotation Print flags, optional content configuration names and 3b embedded-file metadata are repaired; see [docs/COMPLIANCE.md](docs/COMPLIANCE.md).
+Inputs that cannot be made compliant without hiding, exposing or inventing content are refused before any output is written: annotations flagged Hidden or NoView, annotations without an appearance stream (2b/3b; Popup, Link and zero-size ones are exempt), annotation types PDF/A does not permit, annotation opacity below 1 (1b), forms with `/NeedAppearances`, transfer functions, layers hidden by default (1b), and 3b embedded files with no file name. Missing annotation Print flags, down/rollover appearances, single-stream checkbox appearances, image interpolation, identity transfer functions, halftone origins (2b/3b), fully visible optional content (1b), undeclared XMP namespaces (dropped with a warning), optional content configuration names and 3b embedded-file metadata are repaired; see [docs/COMPLIANCE.md](docs/COMPLIANCE.md). These checks run even with `--no-validate`.
 
-`pdf2pdfa` distinguishes a **conversion attempt** from a **verified result**. If your workflow requires a compliance guarantee, use `--validate` and treat veraPDF as the authority.
+`pdf2pdfa` distinguishes a **conversion attempt** from a **verified result**. If your workflow requires a compliance guarantee, use `--validate` (fails if veraPDF is missing instead of silently skipping validation) and treat veraPDF as the authority.
 
 ## Fonts
 

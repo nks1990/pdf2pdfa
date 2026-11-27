@@ -18,7 +18,7 @@ The table describes the policy enforced by the current converter. A feature bein
 
 ### Verified
 
-Created with `validate=True` or CLI `--validate` and accepted by veraPDF for the exact requested flavour.
+Created with the default `validate=None` while veraPDF is available, or with `validate=True` / CLI `--validate`, and accepted by veraPDF for the exact requested flavour.
 
 Properties:
 
@@ -29,7 +29,7 @@ Properties:
 
 ### Unverified
 
-Created without veraPDF validation. This mode exists for environments where veraPDF is unavailable or where callers deliberately separate conversion and validation.
+Created without veraPDF validation: with the default `validate=None` when veraPDF is not found, or with `validate=False` / CLI `--no-validate`. `result.validation` is None. This mode exists for environments where veraPDF is unavailable or where callers deliberately separate conversion and validation.
 
 An unverified output is a **PDF/A candidate**, not a library guarantee of standards compliance. The CLI labels it `UNVERIFIED` for this reason.
 
@@ -90,12 +90,22 @@ Both routes complete every embedded file specification as clause 6.8 requires: a
 - Annotations get the Print flag and lose Invisible (and ToggleNoView from PDF/A-2 on); a PDF/A-2/3 Popup without `/F` is left as is, as the standard allows. Annotations flagged Hidden or NoView are refused: PDF/A forbids the flags, and clearing them would display what the page hides.
 - For `2b` and `3b`, an annotation without an appearance stream is refused, except Popup, Link and zero-size annotations, which PDF/A exempts. No appearance is generated: one cannot be derived faithfully in general, and Ghostscript 10.08 either copies the annotation without `/AP` (veraPDF 6.3.3-1 fails) or, for a form widget, drops it.
 - For `2b` and `3b`, optional content configurations get a unique `/Name` when theirs is missing, empty or a duplicate, every OCG is listed in each `/Order`, and `/AS` is removed. The default ON/OFF state of every layer is unchanged; only the event-driven state changes that `/AS` describes are lost, which PDF/A-2 forbids.
+- Annotation subtypes outside the PDF/A list are refused: for `1b` anything but Text, Link, FreeText, Line, Square, Circle, Highlight, Underline, Squiggly, StrikeOut, Stamp, Ink, Popup, Widget, PrinterMark and TrapNet; `2b`/`3b` also allow Polygon, PolyLine, Caret, FileAttachment, Watermark and Redact. Removing the annotation would lose content, and Ghostscript keeps it, so neither route is compliant.
+- Down (`/D`) and rollover (`/R`) appearances are removed and the normal appearance kept: PDF/A allows only `/N`, and a static rendering never shows the other two. A checkbox or radio button whose `/N` is a single stream gets it wrapped as `/N << /state stream >>` with `/AS` set, where the state is the field's `/AS`, else its (inherited) value `/V`, else `/Off`; the field and its value are kept.
+- For `1b`, an annotation with `/CA` below 1 is refused: PDF/A-1 requires 1.0 and forcing it would change the rendering. A form with `/NeedAppearances true` is refused at every level: the stored appearances may be stale, and Ghostscript drops the form.
+- For `1b`, `/OCProperties` is removed when every layer is visible in the default view (nothing changes on the page). If any content is hidden by default (`/OFF`, `BaseState /OFF`, `/AS`, or an OCMD), the input is refused: removing optional content would display it.
+
+## Images, graphics state and metadata
+
+- Image `/Interpolate true` is set to false on image XObjects on the fast path. An inline image with `/I` or `/Interpolate` is routed to the Ghostscript rewrite, which drops the flag. This changes resampling in viewers that honoured the hint; the fidelity check (Ghostscript renderer) measures the same difference for both routes.
+- ExtGState `/TR /Identity` and `/TR2 /Identity` are removed, as is `/HTP` for `2b`/`3b`: none changes the rendering. `/TR2 /Default` is permitted and kept. A real transfer function is refused: PDF/A forbids it and removing it changes the colours.
+- XMP properties in a namespace that is neither predefined for the level nor declared by a PDF/A extension schema are dropped with a warning (`aux`, `crs` and `xmpDM` count as predefined only from PDF/A-2 on). Ghostscript drops them as well. The rest of the metadata is kept.
 
 Preserving attachment semantics through a full rewrite can be backend-dependent. For workflows where attachments are business-critical, use validation and independently test that the expected attachments remain present.
 
 ## Existing PDF/A files
 
-When validation is enabled and the source claims the requested profile, `pdf2pdfa` validates the source first. If veraPDF confirms compliance, the source is copied byte-for-byte instead of being needlessly transformed.
+When validation runs (the default whenever veraPDF is available) and the source claims the requested profile, `pdf2pdfa` validates the source first. If veraPDF confirms compliance, the source is copied byte-for-byte instead of being needlessly transformed.
 
 Without validation, an existing XMP claim is not trusted enough to trigger passthrough.
 

@@ -102,6 +102,8 @@ The full rewrite path is selected for features that cannot be safely repaired in
 
 ## Validation and fidelity modes
 
+`validate=None` (the default) behaves as `validate=True` when veraPDF is available and as `validate=False` when it is not; the CLI then adds a one-line stderr note.
+
 `validate=False` means the library produced a PDF/A *candidate*. The CLI deliberately reports this as `UNVERIFIED`.
 
 `validate=True` means the requested veraPDF flavour is a publication gate. The output path is not updated if validation fails.

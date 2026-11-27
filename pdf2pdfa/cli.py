@@ -14,6 +14,8 @@ logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
 _LEVEL = click.Choice(["1b", "2b", "3b"], case_sensitive=False)
 _BACKEND = click.Choice(["auto", "pikepdf", "ghostscript"], case_sensitive=False)
 _FIDELITY = click.Choice(["off", "warn", "strict"], case_sensitive=False)
+# With no --validate/--no-validate flag, validation silently depends on veraPDF being found.
+_NOT_VALIDATED = "NOTE: output not validated: veraPDF not found ({})"
 
 
 @click.group()
@@ -42,7 +44,7 @@ def _converter(
     level: str,
     icc: str | None,
     backend: str,
-    validate: bool,
+    validate: bool | None,
     fidelity: str,
     allow_signature_invalidation: bool,
     ghostscript: str | None,
@@ -145,7 +147,12 @@ def preflight_cmd(
 )
 @click.option("--level", type=_LEVEL, default="1b", show_default=True, help="PDF/A conformance level")
 @click.option("--backend", type=_BACKEND, default="auto", show_default=True)
-@click.option("--validate", is_flag=True, help="Require veraPDF compliance before publishing OUTPUT")
+@click.option(
+    "--validate/--no-validate",
+    default=None,
+    help="Require veraPDF compliance before publishing OUTPUT, or skip it "
+    "[default: validate when veraPDF is found]",
+)
 @click.option(
     "--fidelity",
     type=_FIDELITY,
@@ -183,7 +190,7 @@ def convert(
     font: str | None,
     level: str,
     backend: str,
-    validate: bool,
+    validate: bool | None,
     fidelity: str,
     allow_signature_invalidation: bool,
     ghostscript: str | None,
@@ -221,6 +228,8 @@ def convert(
         f"(PDF/A-{result.level}, {result.backend}{fallback}{encrypted}, "
         f"{status}, {_fidelity_label(result)})"
     )
+    if validate is None and result.validation is None:
+        click.echo(_NOT_VALIDATED.format(verapdf), err=True)
 
 
 @cli.command()
@@ -230,7 +239,12 @@ def convert(
 @click.option("--font", type=click.Path(exists=True, dir_okay=False), default=None)
 @click.option("--level", type=_LEVEL, default="1b", show_default=True)
 @click.option("--backend", type=_BACKEND, default="auto", show_default=True)
-@click.option("--validate", is_flag=True, help="Require veraPDF compliance for every output")
+@click.option(
+    "--validate/--no-validate",
+    default=None,
+    help="Require veraPDF compliance for every output, or skip it "
+    "[default: validate when veraPDF is found]",
+)
 @click.option("--fidelity", type=_FIDELITY, default="off", show_default=True)
 @click.option("--allow-signature-invalidation", is_flag=True)
 @click.option("--ghostscript", type=click.Path(dir_okay=False), default=None)
@@ -248,7 +262,7 @@ def batch(
     font: str | None,
     level: str,
     backend: str,
-    validate: bool,
+    validate: bool | None,
     fidelity: str,
     allow_signature_invalidation: bool,
     ghostscript: str | None,
@@ -275,6 +289,7 @@ def batch(
     )
     password = _password(password_file)
     failures = 0
+    unvalidated = False
     for inp in inputs:
         source = Path(inp)
         if source.stem.endswith(suffix):
@@ -285,6 +300,7 @@ def batch(
         try:
             result = conv.convert(source, output, font_path=font, password=password)
             status = "VERIFIED" if result.validation else "UNVERIFIED"
+            unvalidated = unvalidated or result.validation is None
             click.echo(
                 f"Converted {source} -> {output} "
                 f"[{result.backend}, {status}, {_fidelity_label(result)}]"
@@ -292,6 +308,9 @@ def batch(
         except Exception as exc:
             failures += 1
             click.echo(f"FAILED {source}: {exc}", err=True)
+
+    if validate is None and unvalidated:
+        click.echo(_NOT_VALIDATED.format(verapdf), err=True)
 
     if failures:
         raise click.ClickException(f"{failures} conversion(s) failed")

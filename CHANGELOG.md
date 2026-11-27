@@ -2,6 +2,22 @@
 
 All notable changes are documented here. The project follows semantic versioning for public Python/CLI behavior.
 
+## Unreleased
+
+### Changed: default validation
+
+- **The default changed: conversion now validates with veraPDF whenever veraPDF is available.** `validate` (library) defaults to `None` instead of `False`; the CLI `--validate` flag became a `--validate/--no-validate` pair with no flag meaning the same default. A non-compliant candidate is no longer published silently when veraPDF is installed: `auto` falls back to Ghostscript, otherwise the conversion is refused. Each conversion now costs one veraPDF run (measured about 1.1 s for a 1-page and 1.4 s for a 100-page simple file). An already-valid PDF/A input is now copied byte-for-byte by default instead of rewritten.
+- To keep the old behaviour pass `validate=False` / `--no-validate`. `validate=True` / `--validate` is unchanged and still fails when veraPDF is missing.
+- When veraPDF is not found the default still publishes, `result.validation` is None, and the CLI prints `UNVERIFIED` plus a one-line note on stderr.
+
+### Compliance without validation
+
+Nine input classes that the fast path stamped PDF/A although veraPDF rejected them are now handled by preflight and routing, so the result is the same with `validate=False`:
+
+- Refused (new `ConversionError`): annotation subtypes not permitted by the level, annotation `/CA` below 1 (1b), `/NeedAppearances true`, non-identity transfer functions, optional content hidden by default (1b).
+- Repaired on the fast path: `/AP /D` and `/R` removed; single-stream checkbox `/N` wrapped in a state dictionary; image XObject `/Interpolate` cleared; identity `/TR`/`/TR2` and (2b/3b) `/HTP` removed; fully visible `/OCProperties` removed (1b); XMP properties in undeclared namespaces dropped with a warning.
+- Routed to the Ghostscript rewrite: inline images with `/I`/`/Interpolate`.
+
 ## 4.0.0
 
 ### Architecture

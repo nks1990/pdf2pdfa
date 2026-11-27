@@ -15,7 +15,7 @@ from pikepdf.models.metadata import decode_pdf_date
 from ..colorspace import normalize_resource_color_spaces
 from ..fonts import embed_missing_fonts
 from ..icc import DEFAULT_ICC_PROFILE, embed_icc_profile
-from ..preflight import _iter_embedded_files
+from ..preflight import _iter_embedded_files, _optional_content_hides
 from .base import BackendResult, ConversionBackendError
 
 logger = logging.getLogger(__name__)
@@ -24,6 +24,29 @@ logger = logging.getLogger(__name__)
 # which would make the stamped MIME type depend on the machine.
 _MIME_TYPES = mimetypes.MimeTypes()
 _MIME_PATTERN = re.compile(r"[-\w+.]+/[-\w+.]+")  # veraPDF 6.8-1
+# XMP namespaces veraPDF 1.26 treats as predefined (19005-1 6.7.2.2, 19005-2 6.6.2.3);
+# aux, crs and xmpDM measured as accepted at 2b but not at 1b.
+_XMP_PREDEFINED_1 = frozenset({
+    "http://purl.org/dc/elements/1.1/",
+    "http://ns.adobe.com/xap/1.0/",
+    "http://ns.adobe.com/xap/1.0/rights/",
+    "http://ns.adobe.com/xap/1.0/mm/",
+    "http://ns.adobe.com/xap/1.0/bj/",
+    "http://ns.adobe.com/xap/1.0/t/pg/",
+    "http://ns.adobe.com/pdf/1.3/",
+    "http://ns.adobe.com/photoshop/1.0/",
+    "http://ns.adobe.com/tiff/1.0/",
+    "http://ns.adobe.com/exif/1.0/",
+    "http://www.aiim.org/pdfa/ns/id/",
+    "http://www.aiim.org/pdfa/ns/extension/",
+})
+_XMP_PREDEFINED_2 = _XMP_PREDEFINED_1 | {
+    "http://ns.adobe.com/exif/1.0/aux/",
+    "http://ns.adobe.com/camera-raw-settings/1.0/",
+    "http://ns.adobe.com/xmp/1.0/DynamicMedia/",
+}
+# 19005-1 6.7.8 fixes the extension-schema prefixes, so a textual match is exact.
+_DECLARED_NAMESPACE = re.compile(rb'pdfaSchema:namespaceURI(?:>|=")([^<"]+)')
 
 
 def _repair_annotation_flags(pdf: Pdf, level: str) -> None:
@@ -121,9 +144,67 @@ def _repair_embedded_files(pdf: Pdf) -> None:
             associated.add(spec.objgen)
 
 
+def _inherited(field: Dictionary, key: str):
+    """A form field attribute, looked up through /Parent (PDF 32000 12.7.3.1)."""
+    seen: set[tuple[int, int]] = set()
+    while isinstance(field, Dictionary) and field.objgen not in seen:
+        if key in field:
+            return field[key]
+        seen.add(field.objgen)
+        field = field.get("/Parent")
+    return None
+
+
+def _repair_appearances(pdf: Pdf) -> None:
+    """19005-1 6.5.3 / 19005-2 6.3.3: /AP holds only /N, a button's /N a state dictionary."""
+    for page in pdf.pages:
+        for annot in page.obj.get("/Annots") or []:
+            appearance = annot.get("/AP")
+            if not isinstance(appearance, Dictionary):
+                continue
+            for key in ("/D", "/R"):  # down/rollover: shown only while the pointer acts
+                if key in appearance:
+                    del appearance[key]
+            normal = appearance.get("/N")
+            if isinstance(normal, pikepdf.Stream) and _inherited(annot, "/FT") == Name.Btn:
+                # One state showing the same stream: the page looks the same.
+                state = annot.get("/AS") or _inherited(annot, "/V")
+                state = state if isinstance(state, Name) else Name.Off
+                appearance["/N"] = Dictionary({str(state): normal})
+                annot["/AS"] = state
+
+
+def _repair_resources(pdf: Pdf, level: str) -> None:
+    """Interpolate false (19005-1 6.2.4, 19005-2 6.2.8); drop no-op TR/TR2 and, 2b+, /HTP.
+
+    Preflight refuses transfer functions that are not Identity.
+    """
+    for obj in pdf.objects:
+        if isinstance(obj, pikepdf.Stream) and obj.get("/Subtype") == Name.Image:
+            if obj.get("/Interpolate"):
+                obj["/Interpolate"] = False  # a rendering hint; the samples are unchanged
+        if not isinstance(obj, (Dictionary, pikepdf.Stream)):
+            continue
+        resources = obj.get("/Resources")
+        states = resources.get("/ExtGState") if isinstance(resources, Dictionary) else None
+        for state in states.values() if isinstance(states, Dictionary) else ():
+            if not isinstance(state, Dictionary):
+                continue
+            if state.get("/TR") == Name.Identity:
+                del state["/TR"]
+            if state.get("/TR2") == Name.Identity:
+                del state["/TR2"]
+            if level[0] != "1" and "/HTP" in state:
+                del state["/HTP"]
+
+
 def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     """Object-level repairs both backends need; Ghostscript copies these objects through."""
     _repair_annotation_flags(pdf, level)
+    _repair_appearances(pdf)
+    _repair_resources(pdf, level)
+    if level[0] == "1" and "/OCProperties" in pdf.Root and not _optional_content_hides(pdf):
+        del pdf.Root["/OCProperties"]  # 19005-1 6.1.13; nothing was hidden, nothing changes
     if level[0] != "1":
         _repair_optional_content(pdf)
     if level[0] == "3":
@@ -169,12 +250,25 @@ class PikePDFBackend:
             keywords = str(info.get(Name.Keywords, ""))
             creator = str(info.get(Name.Creator, ""))
             creation_date = str(info.get(Name.CreationDate, ""))
+            metadata = pdf.Root.get("/Metadata")
+            declared = {
+                uri.decode("utf-8", "replace")
+                for uri in _DECLARED_NAMESPACE.findall(
+                    metadata.read_bytes() if isinstance(metadata, pikepdf.Stream) else b""
+                )
+            }
+            allowed = (_XMP_PREDEFINED_1 if level[0] == "1" else _XMP_PREDEFINED_2) | declared
             now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
 
             # On exit pikepdf rewrites Info from XMP and drops Info keys with no
             # XMP counterpart, so every Info value to keep must be in XMP.
             # set_pikepdf_as_editor=False: our Producer/MetadataDate must stick.
             with pdf.open_metadata(set_pikepdf_as_editor=False) as md:
+                for key in list(md):
+                    if key[1:].partition("}")[0] not in allowed:
+                        # 19005-1 6.7.9: an undeclared schema fails; Ghostscript drops it too.
+                        logger.warning("Dropping XMP property %s: no PDF/A extension schema", key)
+                        del md[key]
                 md["pdfaid:part"] = level[0]
                 md["pdfaid:conformance"] = level[1].upper()
                 md["dc:format"] = "application/pdf"

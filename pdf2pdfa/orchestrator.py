@@ -3,8 +3,9 @@
 The orchestrator is deliberately conservative: it preserves already-valid
 files, uses pikepdf only for object-level repairs proven safe by preflight, and
 falls back to a full Ghostscript rewrite for features that require rendering or
-reconstruction. When validation or strict fidelity checking is requested, no
-candidate is published until the requested gates pass.
+reconstruction. Validation runs by default when veraPDF is available
+(``validate=None``); when validation or strict fidelity checking is in force,
+no candidate is published until those gates pass.
 """
 
 from __future__ import annotations
@@ -69,7 +70,16 @@ def _claim_matches(report: PreflightReport, level: str) -> bool:
 
 
 # Preflight findings neither backend can repair without losing or exposing content.
-_UNREPAIRABLE = {"unnamed_embedded_files", "hidden_annotations", "missing_appearances"}
+_UNREPAIRABLE = {
+    "unnamed_embedded_files",
+    "hidden_annotations",
+    "missing_appearances",
+    "forbidden_annotations",
+    "annotation_transparency",
+    "need_appearances",
+    "transfer_functions",
+    "hidden_optional_content",
+}
 
 _ICC_DEVICE_FAMILY = {"RGB ": "/DeviceRGB", "CMYK": "/DeviceCMYK", "GRAY": "/DeviceGray"}
 
@@ -96,6 +106,9 @@ def _requires_full_rewrite(
         return True
     if int(report.features.get("complex_fonts", 0) or 0) > 0:
         return True
+    # pikepdf cannot edit an inline image in place; Ghostscript rewrites it.
+    if report.features.get("inline_image_interpolate"):
+        return True
     return False
 
 
@@ -104,7 +117,7 @@ class ConversionOrchestrator:
         self,
         *,
         backend: BackendChoice = "auto",
-        validate: bool = False,
+        validate: bool | None = None,
         fidelity: FidelityMode = "off",
         allow_signature_invalidation: bool = False,
         ghostscript_executable: str | None = None,
@@ -147,11 +160,6 @@ class ConversionOrchestrator:
                 f"font_path {font_path} cannot be honoured: the conversion needs the "
                 "Ghostscript full rewrite, which does not use a user font"
             )
-
-    def _validate(self, candidate: Path, level: str) -> ValidationResult | None:
-        if not self.validate_output:
-            return None
-        return self.validator.validate(candidate, level)
 
     def _check_fidelity(self, source: Path, candidate: Path) -> FidelityReport | None:
         if self.fidelity_mode == "off":
@@ -212,6 +220,10 @@ class ConversionOrchestrator:
                 "veraPDF is required for validate=True but was not found: "
                 f"{self.validator.executable}"
             )
+        # None (the default): validate whenever veraPDF is available.
+        validate = (
+            self.validator.available() if self.validate_output is None else self.validate_output
+        )
         output_path.parent.mkdir(parents=True, exist_ok=True)
         icc_profile = icc_profile or DEFAULT_ICC_PROFILE
         output_intent_family = _ICC_DEVICE_FAMILY.get(
@@ -231,7 +243,7 @@ class ConversionOrchestrator:
                 "set allow_signature_invalidation=True only if that is intentional."
             )
 
-        if self.validate_output and not encrypted and _claim_matches(report, policy.level):
+        if validate and not encrypted and _claim_matches(report, policy.level):
             existing = self.validator.validate(input_path, policy.level)
             if existing.compliant:
                 with tempfile.TemporaryDirectory(
@@ -323,7 +335,7 @@ class ConversionOrchestrator:
                     font_path=font_path,
                 )
 
-            validation = self._validate(candidate, policy.level)
+            validation = self.validator.validate(candidate, policy.level) if validate else None
             if validation is not None and not validation.compliant:
                 if self.backend == "auto" and selected is self.fast and self.full.available():
                     selected = self.full
@@ -337,7 +349,7 @@ class ConversionOrchestrator:
                         icc_profile=icc_profile,
                         font_path=font_path,
                     )
-                    validation = self._validate(candidate, policy.level)
+                    validation = self.validator.validate(candidate, policy.level)
                 if validation is not None and not validation.compliant:
                     raise ConversionError(
                         f"Candidate is not compliant with PDF/A-{policy.level}: "

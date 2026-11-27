@@ -16,8 +16,10 @@ class Converter:
 
     ``backend='auto'`` preserves already-valid files, uses the conservative
     pikepdf fast path when preflight proves that safe, and falls back to
-    Ghostscript when a full rewrite is required. ``validate=True`` makes
-    veraPDF conformance a publication gate. ``fidelity='strict'`` additionally
+    Ghostscript when a full rewrite is required. veraPDF conformance is a
+    publication gate by default when veraPDF is found (``validate=None``);
+    ``validate=True`` requires veraPDF and ``validate=False`` never validates.
+    ``result.validation`` is None when validation did not run. ``fidelity='strict'`` additionally
     refuses to publish output whose rendered appearance changes beyond the
     configured tolerances.
     """
@@ -28,7 +30,7 @@ class Converter:
         level: str = "1b",
         *,
         backend: BackendChoice = "auto",
-        validate: bool = False,
+        validate: bool | None = None,
         fidelity: FidelityMode = "off",
         allow_signature_invalidation: bool = False,
         ghostscript_executable: str | None = None,

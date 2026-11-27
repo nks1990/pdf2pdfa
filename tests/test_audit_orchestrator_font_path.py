@@ -52,7 +52,8 @@ def font(tmp_path) -> Path:
 
 
 def _orchestrator(backend: str) -> tuple[ConversionOrchestrator, _FakeFull]:
-    orchestrator = ConversionOrchestrator(backend=backend)
+    # The fake rewrite copies a non-PDF/A input: nothing here is about validation.
+    orchestrator = ConversionOrchestrator(backend=backend, validate=False)
     full = _FakeFull()
     orchestrator.full = full
     return orchestrator, full
