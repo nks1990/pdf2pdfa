@@ -2,6 +2,15 @@
 
 All notable changes are documented here. The project follows semantic versioning for public Python/CLI behavior.
 
+## Unreleased
+
+Measured on 30 real PDFs (pdf.js test corpus), converting without validation and checking every output with veraPDF: 7 of 30 were stamped PDF/A although non-compliant; 1 of 30 after these changes.
+
+- Embedded Type1/TrueType fonts whose dictionary PDF/A rejects are now routed to the Ghostscript rewrite instead of being kept by the fast path: missing `/FirstChar`/`/LastChar`/`/Widths`, an empty font program, a symbolic TrueType font with `/Encoding`, a non-symbolic TrueType font without MacRoman/WinAnsi encoding or with `/Differences`, and (1b) a Type1 subset without `/CharSet`. Without Ghostscript these inputs now raise `BackendUnavailableError`.
+- Ghostscript exits 0 after "reverting to normal PDF output" when it cannot keep a file PDF/A (for example a Separation ink name that is not UTF-8, or a substituted CID font). That output was published as PDF/A; it is now refused with Ghostscript's own reason.
+- Still not detected without veraPDF: an embedded font program that is itself broken.
+- `scripts/corpus_report.py` runs this measurement on any folder of PDFs.
+
 ## 4.0.0
 
 ### Release gate

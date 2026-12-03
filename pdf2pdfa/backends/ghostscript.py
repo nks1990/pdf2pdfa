@@ -7,6 +7,7 @@ appropriately for their environment.
 
 from __future__ import annotations
 
+import mmap
 from pathlib import Path
 import re
 import shutil
@@ -77,6 +78,18 @@ def _repair_output_embedded_files(path: Path) -> None:
             return
         _repair_embedded_files(pdf)
         pdf.save(path)
+
+
+def _declares_pdfa(path: Path) -> bool:
+    """True when the file carries the PDF/A identification in plain XMP.
+
+    With -dPDFACompatibilityPolicy=1 Ghostscript exits 0 after "reverting to
+    normal PDF output" (measured: a Separation ink name that is not UTF-8, a
+    CID font it had to substitute) and writes XMP without pdfaid. PDF/A
+    forbids a filter on the metadata stream, so the marker is visible as bytes.
+    """
+    with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        return data.find(b"pdfaid:part") != -1
 
 
 def _ps_escape(value: str) -> str:
@@ -239,6 +252,12 @@ class GhostscriptBackend:
                 diagnostic = (completed.stdout.strip() + "\n" + completed.stderr.strip()).strip()
                 raise ConversionBackendError(
                     f"Ghostscript PDF/A conversion failed (exit {completed.returncode}): {diagnostic[-4000:]}"
+                )
+            if not _declares_pdfa(output_path):
+                output_path.unlink()
+                raise ConversionBackendError(
+                    f"Ghostscript could not keep the file PDF/A-{level} and wrote an ordinary PDF: "
+                    f"{completed.stderr.strip()[-2000:]}"
                 )
             if part == "3":
                 try:

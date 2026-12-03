@@ -106,6 +106,9 @@ def _requires_full_rewrite(
         return True
     if int(report.features.get("complex_fonts", 0) or 0) > 0:
         return True
+    # The fast path keeps embedded fonts as they are; Ghostscript re-embeds them.
+    if int(report.features.get("font_defects", 0) or 0) > 0:
+        return True
     # pikepdf cannot edit an inline image in place; Ghostscript rewrites it.
     if report.features.get("inline_image_interpolate"):
         return True

@@ -8,6 +8,7 @@ full rewrite backend.
 from __future__ import annotations
 
 from collections import Counter
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -196,6 +197,47 @@ def _has_javascript_action(obj: Any) -> bool:
     return False
 
 
+_FONT_FILES = ("/FontFile", "/FontFile2", "/FontFile3")
+_TRUETYPE_ENCODINGS = ("/MacRomanEncoding", "/WinAnsiEncoding")
+
+
+def _simple_font_defect(font: Any, level: str) -> bool:
+    """True when an embedded Type1/TrueType font dictionary breaks a PDF/A rule.
+
+    Dictionary-level rules only, each one measured with veraPDF on a real file
+    (19005-1 6.3.2, 6.3.4, 6.3.5, 6.3.7; the same rules exist in 19005-2 6.2.11).
+    A font program that is itself broken is only visible to a validator.
+    """
+    subtype = _name(font.get("/Subtype"))
+    descriptor = font.get("/FontDescriptor")
+    if subtype not in ("/Type1", "/MMType1", "/TrueType") or descriptor is None:
+        return False
+    programs = [descriptor[key] for key in _FONT_FILES if key in descriptor]
+    if not programs:
+        return False  # not embedded: reported as unembedded_fonts
+    try:
+        # Decoded length: an empty program still has a few bytes of Flate framing.
+        if any(len(program.read_bytes()) == 0 for program in programs):
+            return True
+    except pikepdf.PdfError:
+        return True  # a font program that cannot be decoded is not embedded
+    if any(key not in font for key in ("/FirstChar", "/LastChar", "/Widths")):
+        return True
+    base = _name(font.get("/BaseFont")) or ""
+    if level == "1b" and subtype == "/Type1" and re.match(r"/[A-Z]{6}\+", base) and "/CharSet" not in descriptor:
+        return True
+    if subtype == "/TrueType":
+        encoding = font.get("/Encoding")
+        if int(descriptor.get("/Flags", 0)) & 4:  # symbolic
+            return encoding is not None
+        if isinstance(encoding, pikepdf.Dictionary):
+            # PDF/A-2 allows some /Differences, but only against the font's
+            # cmap, which this dictionary check does not read.
+            return "/Differences" in encoding or _name(encoding.get("/BaseEncoding")) not in _TRUETYPE_ENCODINGS
+        return _name(encoding) not in _TRUETYPE_ENCODINGS
+    return False
+
+
 def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> None:
     if resources is None:
         return
@@ -211,6 +253,8 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
     fonts = resources.get("/Font")
     if fonts:
         for font in fonts.values():
+            if _simple_font_defect(font, state["level"]):
+                state["font_defects"] += 1
             subtype = _name(font.get("/Subtype"))
             base = _name(font.get("/BaseFont"))
             descriptor = font.get("/FontDescriptor")
@@ -343,6 +387,8 @@ def analyze_pdf(
         "fonts_total": 0,
         "fonts_unembedded": 0,
         "type0_fonts": 0,
+        "font_defects": 0,
+        "level": policy.level,
         "complex_fonts": 0,
         "font_subtypes": Counter(),
         "font_names": set(),
@@ -471,6 +517,7 @@ def analyze_pdf(
             "fonts_total": state["fonts_total"],
             "fonts_unembedded": state["fonts_unembedded"],
             "type0_fonts": state["type0_fonts"],
+            "font_defects": state["font_defects"],
             "complex_fonts": state["complex_fonts"],
             "font_subtypes": dict(state["font_subtypes"]),
             "font_names": sorted(state["font_names"]),
@@ -603,6 +650,14 @@ def analyze_pdf(
             Severity.WARNING,
             repairable=True,
             count=state["fonts_unembedded"],
+        )
+    if state["font_defects"]:
+        report.add(
+            "font_dictionary",
+            f"Found {state['font_defects']} embedded font(s) whose dictionary PDF/A rejects; they need a full rewrite.",
+            Severity.WARNING,
+            repairable=True,
+            count=state["font_defects"],
         )
     if state["type0_fonts"]:
         report.add(
