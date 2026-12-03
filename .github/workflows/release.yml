@@ -91,7 +91,8 @@ jobs:
         run: |
           python -c "import pikepdf; print('pikepdf', pikepdf.__version__)"
           "$(command -v gs || command -v gswin64c)" --version
-          verapdf --version
+          # which() honours PATHEXT: on Windows veraPDF is verapdf.bat, which bash cannot run by bare name.
+          python -c "import shutil, subprocess; subprocess.run([shutil.which('verapdf'), '--version'], check=True)"
 
       - name: Run test suite
         run: python -m pytest -rs | tee pytest.log
