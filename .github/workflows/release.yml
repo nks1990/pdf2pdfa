@@ -7,7 +7,6 @@ on:
   push:
     tags:
       - "v*.*.*"
-    branches: [ci/cross-platform]  # TEMP: remove before merge
   workflow_dispatch:
 
 permissions:
