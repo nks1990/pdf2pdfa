@@ -142,7 +142,7 @@ Digital signatures are different: conversion changes the PDF byte stream and can
 
 ## Development
 
-The repository intentionally has **no push/pull-request CI workflow**. Run the full checks locally before merging or releasing:
+Every push to `main` and every pull request runs the suite with real Ghostscript and veraPDF on Linux, Windows and macOS. To run the checks locally:
 
 ```bash
 git clone https://github.com/nks1990/pdf2pdfa.git

@@ -2,11 +2,11 @@
 
 All notable changes are documented here. The project follows semantic versioning for public Python/CLI behavior.
 
-## Unreleased
+## 4.0.0
 
 ### Release gate
 
-The release workflow now runs the suite with real Ghostscript and veraPDF on Linux, Windows and macOS before building, and can be started by hand without publishing.
+The release workflow now runs the suite with real Ghostscript and veraPDF on Linux, Windows and macOS before building. It also runs on every push to `main`, pull request and manual run, without publishing; this reverses the earlier no-CI policy.
 
 ### Changed: default validation
 
@@ -21,8 +21,6 @@ Nine input classes that the fast path stamped PDF/A although veraPDF rejected th
 - Refused (new `ConversionError`): annotation subtypes not permitted by the level, annotation `/CA` below 1 (1b), `/NeedAppearances true`, non-identity transfer functions, optional content hidden by default (1b).
 - Repaired on the fast path: `/AP /D` and `/R` removed; single-stream checkbox `/N` wrapped in a state dictionary; image XObject `/Interpolate` cleared; identity `/TR`/`/TR2` and (2b/3b) `/HTP` removed; fully visible `/OCProperties` removed (1b); XMP properties in undeclared namespaces dropped with a warning.
 - Routed to the Ghostscript rewrite: inline images with `/I`/`/Interpolate`.
-
-## 4.0.0
 
 ### Architecture
 

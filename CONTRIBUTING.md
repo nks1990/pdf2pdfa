@@ -14,7 +14,7 @@ python -m pip install -e ".[dev]"
 python scripts/check.py
 ```
 
-There is intentionally no push/pull-request CI workflow. Contributors are responsible for running the manual quality gate before opening or merging a change.
+Every push to `main` and every pull request runs the suite with real Ghostscript and veraPDF on Linux, Windows and macOS (`.github/workflows/release.yml`). Run the quality gate locally before opening a change.
 
 For release-level integration testing, install Ghostscript and veraPDF and run:
 
