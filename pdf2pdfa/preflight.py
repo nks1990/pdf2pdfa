@@ -149,6 +149,35 @@ def _scan_actions(obj: Any, found: set[str]) -> None:
             _forbidden_actions(candidate, found)
 
 
+def _inherited(field: Any, key: str) -> Any:
+    """A form field attribute, looked up through /Parent (PDF 32000 12.7.3.1)."""
+    seen: set[tuple[int, int]] = set()
+    while isinstance(field, pikepdf.Dictionary) and field.objgen not in seen:
+        if key in field:
+            return field[key]
+        seen.add(field.objgen)
+        field = field.get("/Parent")
+    return None
+
+
+def _draws_nothing(annot: Any) -> bool:
+    """A widget without /AP for which a viewer paints nothing: an empty appearance is faithful.
+
+    That is a text field with no value or a pushbutton, with no border,
+    background, caption or icon in /MK (measured: blank tax-form fields).
+    """
+    if "/AP" in annot or _name(annot.get("/Subtype")) != "/Widget":
+        return False
+    decoration = annot.get("/MK")
+    if decoration is not None and any(key in decoration for key in ("/BC", "/BG", "/CA", "/I")):
+        return False
+    field_type = _name(_inherited(annot, "/FT"))
+    if field_type == "/Tx":
+        value = _inherited(annot, "/V")
+        return value is None or str(value) == ""
+    return field_type == "/Btn" and bool(int(_inherited(annot, "/Ff") or 0) & 65536)
+
+
 def _iter_outline(item: Any, seen: set[tuple[int, int]]) -> Iterable[Any]:
     """Outline items depth-first; a /Next or /First cycle revisits an objgen."""
     while isinstance(item, pikepdf.Dictionary):
@@ -484,6 +513,7 @@ def analyze_pdf(
                     policy.level != "1b"
                     and appearance is None
                     and subtype not in ("/Popup", "/Link")
+                    and not _draws_nothing(annot)
                     and not (rect[0] == rect[2] and rect[1] == rect[3])
                 ):
                     missing_appearances += 1

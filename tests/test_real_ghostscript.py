@@ -304,3 +304,16 @@ def test_cli_convert_with_ghostscript_and_validate(tmp_path):
     )
     assert completed.returncode == 0, completed.stderr
     _assert_compliant(output, "2b")
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_bookmark_into_another_file_survives_ghostscript(tmp_path, level):
+    # Ghostscript 10.08 replaces an indirect action with an unrelated object (veraPDF 6.1.8-1 / 6.5.1-1).
+    action = Dictionary(S=Name.GoToR, F=String("other.pdf"), D=Array([0, Name.Fit]))
+    source = _page(
+        tmp_path / "in.pdf", b"0.5 g 100 100 200 200 re f",
+        build=lambda pdf: _outline(pdf, pdf.make_indirect(action)),
+    )
+    assert _convert(tmp_path, source, level, backend="ghostscript").backend == "ghostscript"
+    with Pdf.open(tmp_path / f"out-{level}.pdf") as pdf:
+        assert pdf.Root.Outlines.First.A.F == "other.pdf"

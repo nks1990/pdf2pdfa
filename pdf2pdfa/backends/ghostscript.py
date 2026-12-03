@@ -18,7 +18,7 @@ import pikepdf
 
 from .._process import run_bounded
 from ..icc import DEFAULT_ICC_PROFILE, read_icc_profile
-from ..preflight import _forbidden_actions, _iter_embedded_files
+from ..preflight import _forbidden_actions, _iter_embedded_files, _iter_outline
 from .base import BackendResult, BackendUnavailableError, ConversionBackendError
 from .pikepdf_backend import _repair_embedded_files, repair_pdfa_objects
 
@@ -60,6 +60,14 @@ def _strip_forbidden_actions(source: Path, target: Path, level: str) -> None:
         names = pdf.Root.get("/Names")
         if names is not None and "/JavaScript" in names:
             del names["/JavaScript"]
+        # Ghostscript 10.08 writes a bookmark's /A as an empty object or a reference
+        # to an unrelated one when it is an indirect object (veraPDF 6.1.8-1 /
+        # 6.5.1-1, measured with /GoToR); a direct dictionary is copied intact.
+        outlines = pdf.Root.get("/Outlines")
+        for item in _iter_outline(outlines.get("/First"), set()) if outlines is not None else ():
+            action = item.get("/A")
+            if isinstance(action, pikepdf.Dictionary) and action.is_indirect:
+                item["/A"] = pikepdf.Dictionary(dict(action.items()))
         # pdfwrite copies annotation flags, OC configurations and file
         # specifications verbatim, so they need the fast path's repairs too.
         repair_pdfa_objects(pdf, level)
