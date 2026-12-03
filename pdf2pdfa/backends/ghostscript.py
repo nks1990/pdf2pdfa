@@ -174,7 +174,9 @@ class GhostscriptBackend:
         compatibility = "1.4" if part == "1" else "1.7"
 
         with tempfile.TemporaryDirectory(prefix="pdf2pdfa-gs-") as tempdir_name:
-            tempdir = Path(tempdir_name)
+            # resolve(): on macOS the temp dir is a symlink (/var -> /private/var)
+            # and -dSAFER matches --permit-file-read against the real path.
+            tempdir = Path(tempdir_name).resolve()
             materialized_icc = tempdir / "output-intent.icc"
             materialized_icc.write_bytes(profile.data)
             definition = tempdir / "PDFA_def.ps"
@@ -233,7 +235,8 @@ class GhostscriptBackend:
                 or not output_path.is_file()
                 or output_path.stat().st_size == 0
             ):
-                diagnostic = completed.stderr.strip() or completed.stdout.strip()
+                # Ghostscript reports the PostScript error on stdout, the summary on stderr.
+                diagnostic = (completed.stdout.strip() + "\n" + completed.stderr.strip()).strip()
                 raise ConversionBackendError(
                     f"Ghostscript PDF/A conversion failed (exit {completed.returncode}): {diagnostic[-4000:]}"
                 )

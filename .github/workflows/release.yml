@@ -58,7 +58,8 @@ jobs:
           minor="${VERAPDF_VERSION%.*}"
           curl -fsSL -o verapdf.zip \
             "https://software.verapdf.org/releases/${minor}/verapdf-greenfield-${VERAPDF_VERSION}-installer.zip"
-          echo "${VERAPDF_SHA256}  verapdf.zip" | shasum -a 256 -c -
+          echo "${VERAPDF_SHA256}  verapdf.zip" > verapdf.sha256
+          if command -v sha256sum > /dev/null; then sha256sum -c verapdf.sha256; else shasum -a 256 -c verapdf.sha256; fi
           unzip -q verapdf.zip
           target="${RUNNER_TEMP//\\//}/verapdf"
           cat > auto-install.xml <<EOF
@@ -80,7 +81,7 @@ jobs:
           </AutomatedInstallation>
           EOF
           java -jar "verapdf-greenfield-${VERAPDF_VERSION}/verapdf-izpack-installer-${VERAPDF_VERSION}.jar" auto-install.xml
-          rm -rf verapdf.zip auto-install.xml "verapdf-greenfield-${VERAPDF_VERSION}"
+          rm -rf verapdf.zip verapdf.sha256 auto-install.xml "verapdf-greenfield-${VERAPDF_VERSION}"
           echo "${target}" >> "$GITHUB_PATH"
 
       - name: Install package

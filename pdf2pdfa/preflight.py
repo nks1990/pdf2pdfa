@@ -109,7 +109,8 @@ def _scan_content(owner: Any, state: dict[str, Any]) -> None:
         elif op == "INLINE IMAGE":
             image = operands[0].obj
             _collect_device_names(image.get("/ColorSpace"), found)
-            if image.get("/Interpolate") or image.get("/I"):
+            # pikepdf 10.3 expands the abbreviated key /I to /Indexed.
+            if image.get("/Interpolate") or image.get("/I") or image.get("/Indexed"):
                 state["inline_interpolate"] = True
 
 
