@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdf2pdfa"
-version = "4.0.0"
+version = "4.0.1"
 description = "Profile-aware PDF to PDF/A conversion with preflight, adaptive backends, validation and fidelity checks"
 authors = [{name = "nks1990", email = "nks1990@users.noreply.github.com"}]
 license = "MIT"

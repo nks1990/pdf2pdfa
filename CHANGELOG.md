@@ -2,7 +2,7 @@
 
 All notable changes are documented here. The project follows semantic versioning for public Python/CLI behavior.
 
-## Unreleased
+## 4.0.1
 
 - **Fixed: pages could come out blank in a file stamped PDF/A.** When Ghostscript met an error inside a page (`/invalidfont` on a cairo TrueType font) it dropped what it could not process, exited 0, and veraPDF still passed the output. Measured on RFC 9110 and RFC 9000: every page lost over 95% of its ink when rendered. Ghostscript now stops at the first such error (`-dPDFSTOPONERROR`) and the conversion is refused. On 25 ordinary documents this refuses 3 that were converted before: the two RFCs, and one form (USCIS I-9) whose pages showed no visible change.
 
