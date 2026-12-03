@@ -2,6 +2,12 @@
 
 All notable changes are documented here. The project follows semantic versioning for public Python/CLI behavior.
 
+## Unreleased
+
+- **Fixed: `fidelity="strict"` failed conversions that look the same, and passed one with a missing word.** At 120 dpi Ghostscript puts some glyphs and hairlines one pixel off between source and output; the old per-pixel difference counted that as change. Measured on 25 ordinary documents at 2b: strict refused 19 of the 22 that converted (the worst tile inspected was identical at 600 dpi); now it refuses 5, each for a change it shows below. At 1b: 10 refusals before, 1 now. The old check also passed a page with one word removed (worst 64 px tile: 1.3% changed, limit 2%). The checker now renders at twice the dpi and averages down, ignores differences that a 1 px move of the other render explains (3x3 neighbourhood), and judges 16 px tiles. New defaults: worst-tile mean error <= 10, worst-tile share of pixels off by more than 96 <= 5%. Measured over 22 conversions, worst-tile mean error was at most 6.5 on unchanged-looking pages; at least 14.9 for a missing run of 3 to 6 glyphs, 39 for a colour change of 39 levels, 59 on the first 25 pages of the RFCs that lost their ink. Pages are rendered as a viewer shows them (`-dPrinted=false`): PDF/A makes every annotation printable, so link borders that were screen-only appeared only in the output's print rendering.
+
+  Strict still fails these real changes made by the Ghostscript rewrite: Flate images re-encoded as JPEG (visible artefacts), pages turned (`/Rotate 90` added), and a colour shift in vector charts. A JPEG re-encode can pass: the mildest page measured scored 10.1, just over the limit.
+
 ## 4.0.1
 
 - **Fixed: pages could come out blank in a file stamped PDF/A.** When Ghostscript met an error inside a page (`/invalidfont` on a cairo TrueType font) it dropped what it could not process, exited 0, and veraPDF still passed the output. Measured on RFC 9110 and RFC 9000: every page lost over 95% of its ink when rendered. Ghostscript now stops at the first such error (`-dPDFSTOPONERROR`) and the conversion is refused. On 25 ordinary documents this refuses 3 that were converted before: the two RFCs, and one form (USCIS I-9) whose pages showed no visible change.

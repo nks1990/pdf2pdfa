@@ -38,9 +38,9 @@ class Converter:
         timeout: int = 300,
         max_input_bytes: int | None = None,
         fidelity_dpi: int = 120,
-        fidelity_pixel_tolerance: int = 12,
-        fidelity_max_mean_error: float = 2.0,
-        fidelity_max_changed_pixel_ratio: float = 0.02,
+        fidelity_pixel_tolerance: int = 96,
+        fidelity_max_mean_error: float = 10.0,
+        fidelity_max_changed_pixel_ratio: float = 0.05,
     ) -> None:
         policy = get_policy(level)
         self.level = policy.level

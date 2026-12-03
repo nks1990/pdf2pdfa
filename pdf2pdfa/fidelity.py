@@ -30,16 +30,20 @@ class FidelityUnavailableError(FidelityError):
     """Raised when the optional visual-fidelity stack is unavailable."""
 
 
-TILE_SIZE = 64  # px; 64 px at the default 120 dpi is about 13.5 mm
+TILE_SIZE = 16  # px; 16 px at the default 120 dpi is about 3.4 mm, a few glyphs
+SUPERSAMPLE = 2  # render at dpi * SUPERSAMPLE, then box-average down to dpi
 
 
 @dataclass(frozen=True, slots=True)
 class PageFidelity:
-    """Per-pixel error is the max absolute difference over the R, G, B channels.
+    """Per-pixel error is how far a pixel lies outside the range of the other
+    render's 3x3 neighbourhood, taken both ways, max over R, G, B. A glyph or
+    hairline that the rasteriser put 1 px off costs nothing; ink that appears,
+    disappears or changes colour costs its full difference.
 
-    mean_error: page-wide mean of the per-pixel error.
-    changed_pixel_ratio: worst TILE_SIZE x TILE_SIZE tile's share of pixels whose
-        error exceeds pixel_tolerance (edge tiles use the pixels they contain).
+    mean_error: worst TILE_SIZE x TILE_SIZE tile's mean per-pixel error.
+    changed_pixel_ratio: worst tile's share of pixels whose error exceeds
+        pixel_tolerance (edge tiles use the pixels they contain).
     max_error: largest per-pixel error on the page.
     """
 
@@ -103,10 +107,12 @@ def _open_page(Image, path: Path, page: int):
 class VisualFidelityChecker:
     """Compare source/candidate page renders with bounded raster tolerances.
 
-    A page passes when its mean per-pixel error is <= max_mean_error and no
-    tile has more than max_changed_pixel_ratio of its pixels with an error
-    above pixel_tolerance (see PageFidelity). Tiles make a localized change
-    (a dropped logo or text line) fail even when it is small page-wide.
+    A page passes when no tile has a mean per-pixel error above max_mean_error
+    and no tile has more than max_changed_pixel_ratio of its pixels with an
+    error above pixel_tolerance (see PageFidelity). Small tiles make a
+    localized change (a dropped word or logo) fail even when it is small
+    page-wide. Pages render as a viewer shows them (-dPrinted=false), so
+    annotation appearances that differ only in print mode are not compared.
     """
 
     def __init__(
@@ -115,9 +121,9 @@ class VisualFidelityChecker:
         *,
         timeout: int = 300,
         dpi: int = 120,
-        pixel_tolerance: int = 12,
-        max_mean_error: float = 2.0,
-        max_changed_pixel_ratio: float = 0.02,
+        pixel_tolerance: int = 96,
+        max_mean_error: float = 10.0,
+        max_changed_pixel_ratio: float = 0.05,
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
@@ -144,12 +150,12 @@ class VisualFidelityChecker:
     @staticmethod
     def _pillow():
         try:
-            from PIL import Image, ImageChops, ImageStat
+            from PIL import Image, ImageChops, ImageFilter
         except ImportError as exc:
             raise FidelityUnavailableError(
                 "Visual fidelity checking requires Pillow; install pdf2pdfa[fidelity]"
             ) from exc
-        return Image, ImageChops, ImageStat
+        return Image, ImageChops, ImageFilter
 
     def _render(self, pdf_path: Path, output_dir: Path, stem: str) -> list[Path]:
         if not self.available():
@@ -165,9 +171,12 @@ class VisualFidelityChecker:
             "-dNOPAUSE",
             "-dQUIET",
             "-sDEVICE=png16m",
-            f"-r{self.dpi}",
+            f"-r{self.dpi * SUPERSAMPLE}",
             "-dTextAlphaBits=4",
             "-dGraphicsAlphaBits=4",
+            # Viewer appearance: PDF/A forces the Print flag on annotations, so in
+            # print mode link borders the source showed only on screen would appear.
+            "-dPrinted=false",
             f"-sOutputFile={pattern}",
             str(pdf_path),
         ]
@@ -189,6 +198,13 @@ class VisualFidelityChecker:
                 f"Ghostscript fidelity render failed (exit {completed.returncode}): "
                 f"{diagnostic[-4000:]}"
             )
+        # Box-averaging a 2x render makes glyph and hairline coverage depend
+        # less on where the dpi pixel grid happens to fall.
+        Image = self._pillow()[0]
+        for index, path in enumerate(pages, start=1):
+            with _open_page(Image, path, index) as image:
+                reduced = image.convert("RGB").reduce(SUPERSAMPLE)
+            reduced.save(path)
         return pages
 
     def compare(
@@ -198,7 +214,7 @@ class VisualFidelityChecker:
     ) -> FidelityReport:
         """Render and compare *source_path* and *candidate_path* page-by-page."""
 
-        Image, ImageChops, ImageStat = self._pillow()
+        Image, ImageChops, ImageFilter = self._pillow()
         source_path = Path(source_path).resolve()
         candidate_path = Path(candidate_path).resolve()
 
@@ -244,11 +260,19 @@ class VisualFidelityChecker:
                         )
                         continue
 
-                    red, green, blue = ImageChops.difference(src, dst).split()
+                    # Distance of each pixel from the other render's 3x3
+                    # min/max range, both directions.
+                    below = ImageChops.subtract
+                    lo, hi = ImageFilter.MinFilter(3), ImageFilter.MaxFilter(3)
+                    outside = ImageChops.lighter(
+                        ImageChops.lighter(below(dst.filter(lo), src), below(src, dst.filter(hi))),
+                        ImageChops.lighter(below(src.filter(lo), dst), below(dst, src.filter(hi))),
+                    )
+                    red, green, blue = outside.split()
                     # Max over channels, not luma: a colour shift that keeps the
                     # luma (white -> pale yellow) is still a change.
                     error = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-                    mean_error = float(ImageStat.Stat(error).mean[0])
+                    mean_error = error.convert("F").reduce(TILE_SIZE).getextrema()[1]
                     max_error = error.getextrema()[1]
                     tolerance = self.pixel_tolerance
                     changed = error.point(lambda v: 255 if v > tolerance else 0)

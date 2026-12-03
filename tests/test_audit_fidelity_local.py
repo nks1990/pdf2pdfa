@@ -19,14 +19,7 @@ A4_120DPI = (992, 1403)
 
 def _text_page() -> Image.Image:
     """White page with 30 lines of glyph-like 1 px outlines (~6.4k ink px/line pair)."""
-    page = Image.new("RGB", A4_120DPI, "white")
-    draw = ImageDraw.Draw(page)
-    for line in range(30):
-        top = 100 + line * 40
-        for glyph in range(80):
-            left = 60 + glyph * 11
-            draw.rectangle((left, top, left + 7, top + 13), outline="black")
-    return page
+    return _text_page_where()
 
 
 def _compare(monkeypatch, tmp_path: Path, source: Image.Image, candidate: Image.Image):
@@ -109,6 +102,35 @@ def test_light_antialiasing_noise_passes(monkeypatch, tmp_path):
 
     assert report.passed is True, report.pages[0]
     assert report.pages[0].max_error == 40
+
+
+def _text_page_where(shift=lambda line, glyph: 0, skip=lambda line, glyph: False) -> Image.Image:
+    page = Image.new("RGB", A4_120DPI, "white")
+    draw = ImageDraw.Draw(page)
+    for line in range(30):
+        top = 100 + line * 40
+        for glyph in range(80):
+            if not skip(line, glyph):
+                left = 60 + glyph * 11 + shift(line, glyph)
+                draw.rectangle((left, top, left + 7, top + 13), outline="black")
+    return page
+
+
+def test_glyphs_rasterised_one_pixel_off_pass(monkeypatch, tmp_path):
+    # What a re-rasterised font looks like at 120 dpi: some glyphs snap 1 px over.
+    candidate = _text_page_where(shift=lambda line, glyph: (line + glyph) % 2)
+
+    report = _compare(monkeypatch, tmp_path, _text_page(), candidate)
+
+    assert report.passed is True, report.pages[0]
+
+
+def test_removed_word_fails(monkeypatch, tmp_path):
+    candidate = _text_page_where(skip=lambda line, glyph: line == 12 and 30 <= glyph < 35)
+
+    report = _compare(monkeypatch, tmp_path, _text_page(), candidate)
+
+    assert report.passed is False
 
 
 def test_decompression_bomb_becomes_fidelity_error(monkeypatch, tmp_path):

@@ -17,6 +17,7 @@ from pikepdf import Array, Dictionary, Name, Pdf, String
 import pdf2pdfa._process as process_module
 from pdf2pdfa import Converter
 from pdf2pdfa.backends import ConversionBackendError, GhostscriptBackend
+from pdf2pdfa.fidelity import VisualFidelityChecker
 from pdf2pdfa.icc import read_icc_profile
 from pdf2pdfa.orchestrator import ConversionError
 from pdf2pdfa.validator import VeraPDFValidator
@@ -150,6 +151,30 @@ def test_launch_link_keeps_its_appearance(tmp_path):
     with Pdf.open(result.output_path) as out:
         (link,) = out.pages[0].Annots
         assert "/A" not in link and "/AP" in link
+
+
+def _text_page(path: Path, line_20_word: bytes = b"quick") -> Path:
+    lines = [b"(The %s brown fox jumps over the lazy dog, line %d.) '" % (line_20_word if i == 20 else b"quick", i)
+             for i in range(40)]
+    body = b"BT /F1 10 Tf 12 TL 72 740 Td " + b" ".join(lines) + b" ET"
+    # Hairlines and small skewed text: the 120 dpi rasteriser moves these by a
+    # pixel between source and output (the old check failed this page at 0.031).
+    extra = (b" 0.3 w 60.3 60.7 490.2 690.1 re S 0 w 66.1 66.4 478.3 1.2 re S"
+             b" BT 0.83 0 0.21 0.79 80.37 90.61 Tm /F1 7.3 Tf (Small skewed text 0123456789) Tj ET")
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)
+    return _page(path, body + extra, Dictionary(Font=Dictionary(F1=font)))
+
+
+def test_unchanged_text_page_passes_strict_fidelity(tmp_path):
+    result = _convert(tmp_path, _text_page(tmp_path / "in.pdf"), "2b", fidelity="strict")
+    assert result.backend == "ghostscript" and result.fidelity.passed
+
+
+def test_fidelity_fails_when_one_word_is_missing(tmp_path):
+    source = _text_page(tmp_path / "in.pdf")
+    missing = _text_page(tmp_path / "missing.pdf", line_20_word=b"     ")
+    report = VisualFidelityChecker().compare(source, missing)
+    assert not report.passed
 
 
 @pytest.mark.parametrize("level", ["1b", "2b"])
