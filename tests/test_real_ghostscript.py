@@ -138,15 +138,20 @@ def test_launch_link_keeps_its_appearance(tmp_path):
 
 
 @pytest.mark.parametrize("level", ["1b", "2b"])
-def test_embedded_files_are_refused_below_3b(tmp_path, level):
+@pytest.mark.parametrize("backend", ["pikepdf", "ghostscript"])
+def test_embedded_files_are_left_out_below_3b(tmp_path, level, backend, caplog):
     def attach(pdf):
         pdf.attachments["a.txt"] = b"hello"
+        pdf.Root["/AF"] = Array([pdf.Root.Names.EmbeddedFiles.Names[1]])
 
-    source = _page(tmp_path / "in.pdf", b"0 0 0 1 k 100 100 200 200 re f", build=attach)
-    output = tmp_path / "out.pdf"
-    with pytest.raises(ConversionError, match="embedded files"):
-        Converter(level=level).convert(source, output)
-    assert not output.exists()
+    content = b"0.5 g 100 100 200 200 re f" if backend == "pikepdf" else b"0 0 0 1 k 100 100 200 200 re f"
+    source = _page(tmp_path / "in.pdf", content, build=attach)
+    assert _convert(tmp_path, source, level).backend == backend
+    assert "a.txt" in caplog.text  # the user is told which file is gone
+    with Pdf.open(tmp_path / f"out-{level}.pdf") as pdf:
+        assert not pdf.attachments and "/AF" not in pdf.Root
+    with Pdf.open(source) as pdf:
+        assert "a.txt" in pdf.attachments  # the input is untouched
 
 
 def test_type0_cid_font(tmp_path):

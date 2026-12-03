@@ -16,7 +16,8 @@ Measured the same way on 25 ordinary public documents (papers, tax forms, RFCs, 
 - A form widget for which a viewer paints nothing (an empty text field, a pushbutton without caption or border) and that has no appearance stream is no longer refused at 2b/3b: it gets an empty appearance. A field with a value, a border or a background is still refused.
 - Ghostscript 10.08 damaged a bookmark whose action is an indirect object (measured with bookmarks into another file): the action is now made direct before Ghostscript runs.
 - A file that defines one Separation ink name with two different colours (measured: a Pantone as Lab and as CMYK) failed PDF/A-2 6.2.4.4. The later definition now gets a numbered name; every page paints as before.
-- Still open, found by this measurement: embedded files are refused at 1b/2b (5 of 25 documents); at 1b Ghostscript can write coordinates above the PDF/A-1 limit of 32767 for a line stroked under a strongly stretched transform (1 document, veraPDF 6.1.12-2); a subset font that lacks a glyph the page uses is only seen by veraPDF (1 document).
+- **Changed: embedded files no longer stop a 1b/2b conversion.** PDF/A-1 and -2 forbid attachments; they are now left out of the output (the input is never modified) and named in a warning (log, and a `NOTE:` line from the CLI). Preflight reports `embedded_files_removed` instead of `embedded_files`. Still refused: a portfolio (`/Collection`) and a file attachment annotation, because removing those changes what the reader sees. Convert to 3b to keep attachments. With this the 25 documents reach 23 compliant at 1b and 24 at 2b.
+- Still open, found by this measurement: at 1b Ghostscript can write coordinates above the PDF/A-1 limit of 32767 for a line stroked under a strongly stretched transform (1 document, veraPDF 6.1.12-2); a subset font that lacks a glyph the page uses is only seen by veraPDF (1 document).
 
 ## 4.0.0
 

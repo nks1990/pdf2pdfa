@@ -228,6 +228,9 @@ def convert(
         f"(PDF/A-{result.level}, {result.backend}{fallback}{encrypted}, "
         f"{status}, {_fidelity_label(result)})"
     )
+    for issue in result.preflight.issues:
+        if issue.code == "embedded_files_removed":
+            click.echo(f"NOTE: {issue.message}", err=True)
     if validate is None and result.validation is None:
         click.echo(_NOT_VALIDATED.format(verapdf), err=True)
 

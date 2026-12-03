@@ -440,6 +440,11 @@ def analyze_pdf(
         attachments = (
             bool(names and names.get("/EmbeddedFiles")) or bool(root.get("/AF")) or bool(embedded_files)
         )
+        attachment_names = sorted({str(spec.get("/UF") or spec.get("/F") or "") for spec in embedded_files} - {""})
+        attachments_on_view = "/Collection" in root or any(
+            _name(annot.get("/Subtype")) == "/FileAttachment"
+            for page in pdf.pages for annot in page.obj.get("/Annots") or []
+        )
         # 19005-3 6.8 requires a file name in both /F and /UF; with neither there
         # is no name to copy, and inventing one would misdescribe the file.
         unnamed_files = sum(
@@ -583,12 +588,24 @@ def analyze_pdf(
             families=sorted(state["content_device_colors"]),
         )
     if attachments and not policy.allow_embedded_files:
-        report.add(
-            "embedded_files",
-            f"Embedded files are not permitted by PDF/A-{policy.level}.",
-            Severity.ERROR,
-            repairable=False,
-        )
+        if attachments_on_view:
+            # A portfolio is its attachments and an attachment annotation is drawn
+            # on the page: removing either changes what the reader sees.
+            report.add(
+                "embedded_files",
+                f"Embedded files are not permitted by PDF/A-{policy.level}.",
+                Severity.ERROR,
+                repairable=False,
+            )
+        else:
+            report.add(
+                "embedded_files_removed",
+                f"Embedded files are not permitted by PDF/A-{policy.level} and are left out of the output"
+                f" ({', '.join(attachment_names) or 'unnamed'}); convert to 3b to keep them.",
+                Severity.WARNING,
+                repairable=True,
+                names=attachment_names,
+            )
     if unnamed_files and policy.allow_embedded_files:
         report.add(
             "unnamed_embedded_files",
