@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from pikepdf import Array, Dictionary, Name, Pdf
+from pikepdf import Dictionary, Name, Pdf
 
 from pdf2pdfa import Converter
 from pdf2pdfa.backends import GhostscriptBackend
@@ -111,7 +111,7 @@ def test_cli_flag_pair(tmp_path, command, flag, exit_code, note):
 
 @pytest.mark.skipif(not VeraPDFValidator().available(), reason="needs veraPDF on PATH")
 def test_default_does_not_publish_noncompliant_fast_path_output(tmp_path):
-    # pikepdf keeps an image /Alternates array, which veraPDF rejects (1b 6.2.4-1).
+    # pikepdf keeps an image /OPI dictionary, which veraPDF rejects (1b 6.2.4-2).
     pdf = Pdf.new()
     pdf.add_blank_page()
 
@@ -123,7 +123,7 @@ def test_default_does_not_publish_noncompliant_fast_path_output(tmp_path):
         return img
 
     pdf.pages[0].obj["/Resources"] = Dictionary(
-        XObject=Dictionary(X0=image(Alternates=Array([Dictionary(Image=image())])))
+        XObject=Dictionary(X0=image(OPI=Dictionary({"/1.3": Dictionary(Type=Name.OPI, Version=1.3)})))
     )
     pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"q 200 0 0 200 100 100 cm /X0 Do Q")
     source = tmp_path / "in.pdf"
@@ -131,7 +131,7 @@ def test_default_does_not_publish_noncompliant_fast_path_output(tmp_path):
 
     output = tmp_path / "out.pdf"
     if GhostscriptBackend._discover() is None:  # no rewrite to fall back to: refused
-        with pytest.raises(ConversionError, match="6.2.4-1"):
+        with pytest.raises(ConversionError, match="6.2.4-2"):
             Converter(level="1b").convert(source, output)
         assert not output.exists()
         return

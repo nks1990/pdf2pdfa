@@ -82,6 +82,7 @@ _UNREPAIRABLE = {
     "need_appearances",
     "transfer_functions",
     "hidden_optional_content",
+    "broken_font_program",
 }
 
 _ICC_DEVICE_FAMILY = {"RGB ": "/DeviceRGB", "CMYK": "/DeviceCMYK", "GRAY": "/DeviceGray"}

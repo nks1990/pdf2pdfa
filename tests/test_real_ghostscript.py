@@ -233,9 +233,9 @@ def test_non_ascii_input_temp_dir_and_icc_paths(tmp_path, monkeypatch):
 
 
 def test_validate_falls_back_from_noncompliant_fast_path(tmp_path):
-    # An image /Alternates array: preflight lets it through, pikepdf keeps it,
-    # veraPDF rejects it (6.2.4-1), Ghostscript's rewrite drops it.
-    def alternates(pdf):
+    # An image /OPI dictionary: preflight lets it through, pikepdf keeps it,
+    # veraPDF rejects it (6.2.4-2), Ghostscript's rewrite drops it.
+    def opi(pdf):
         def image(**extra):
             img = pdf.make_stream(bytes([0, 0, 255] * 4))
             for key, value in dict(Type=Name.XObject, Subtype=Name.Image, Width=2, Height=2,
@@ -244,13 +244,13 @@ def test_validate_falls_back_from_noncompliant_fast_path(tmp_path):
             return img
 
         pdf.pages[0].obj["/Resources"] = Dictionary(
-            XObject=Dictionary(X0=image(Alternates=Array([Dictionary(Image=image())])))
+            XObject=Dictionary(X0=image(OPI=Dictionary({"/1.3": Dictionary(Type=Name.OPI, Version=1.3)})))
         )
 
-    source = _page(tmp_path / "in.pdf", b"q 200 0 0 200 100 100 cm /X0 Do Q", build=alternates)
+    source = _page(tmp_path / "in.pdf", b"q 200 0 0 200 100 100 cm /X0 Do Q", build=opi)
     fast = tmp_path / "fast.pdf"
     Converter(level="1b", backend="pikepdf", validate=False).convert(source, fast)
-    assert "6.2.4-1" in VeraPDFValidator().validate(fast, "1b").failed_rules
+    assert "6.2.4-2" in VeraPDFValidator().validate(fast, "1b").failed_rules
 
     result = _convert(tmp_path, source, "1b", validate=True, fidelity="strict")
     assert (result.backend, result.fallback_used) == ("ghostscript", True)

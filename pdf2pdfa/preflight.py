@@ -8,10 +8,15 @@ full rewrite backend.
 from __future__ import annotations
 
 from collections import Counter
+import io
 import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from fontTools.encodings.StandardEncoding import StandardEncoding
+from fontTools.misc import psLib
+from fontTools.ttLib import TTLibError
+from fontTools.ttLib.sfnt import SFNTReader
 import pikepdf
 from pikepdf import Pdf
 
@@ -51,6 +56,7 @@ _DEVICE_COLOR_OPERATORS = {
     "k": "/DeviceCMYK",
     "K": "/DeviceCMYK",
 }
+_SHOW_OPERATORS = ("Tj", "TJ", "'", '"')
 # Action types PDF/A-1 and PDF/A-2 both permit (ISO 19005-1 6.6.1, 19005-2 6.5.1).
 _PERMITTED_ACTIONS = {"/GoTo", "/GoToR", "/Thread", "/URI", "/SubmitForm", "/Named"}
 _PERMITTED_NAMED_ACTIONS = {"/NextPage", "/PrevPage", "/FirstPage", "/LastPage"}
@@ -98,12 +104,29 @@ def _optional_content_hides(pdf: Pdf) -> bool:
     )
 
 
-def _scan_content(owner: Any, state: dict[str, Any]) -> None:
-    """Record device colour and interpolated inline images in a content stream."""
+def _scan_content(owner: Any, state: dict[str, Any], resources: Any) -> None:
+    """Record device colour, interpolated inline images and the codes each font shows."""
     found = state["content_device_colors"]
+    fonts = resources.get("/Font") if isinstance(resources, pikepdf.Dictionary) else None
+    font, mode, saved = None, 0, []  # Tf and Tr are graphics state: q/Q save them
     for operands, operator in pikepdf.parse_content_stream(owner):
         op = str(operator)
-        if op in _DEVICE_COLOR_OPERATORS:
+        if op == "q":
+            saved.append((font, mode))
+        elif op == "Q" and saved:
+            font, mode = saved.pop()
+        elif op == "Tf" and operands:
+            font = fonts.get(str(operands[0])) if fonts is not None else None
+        elif op == "Tr" and operands:
+            mode = int(operands[0])
+        elif op in _SHOW_OPERATORS and font is not None and mode != 3:  # mode 3 draws nothing
+            strings = operands[0] if op == "TJ" else operands[-1:]
+            key = font.objgen if font.is_indirect else font.unparse()
+            codes = state["used_fonts"].setdefault(key, (font, set()))[1]
+            for item in strings:
+                if isinstance(item, pikepdf.String):
+                    codes.update(bytes(item))
+        elif op in _DEVICE_COLOR_OPERATORS:
             found.add(_DEVICE_COLOR_OPERATORS[op])
         elif op in ("cs", "CS") and operands:
             _collect_device_names(operands[0], found)
@@ -267,6 +290,74 @@ def _simple_font_defect(font: Any, level: str) -> bool:
     return False
 
 
+def _type1_glyph_missing(font: Any, codes: set[int], programs: dict[tuple[int, int], Any]) -> bool:
+    """True when a code the content shows has no glyph in the embedded Type1 program.
+
+    19005-2 6.2.11.4.1 (veraPDF 6.2.11.4.1-2), measured on a pdfTeX subset that
+    shows code 32 while its program has no /space. Codes whose name comes
+    from a named base encoding other than StandardEncoding are not checked.
+    ``programs`` caches parsed programs: pdfTeX files repeat one program under many font dicts.
+    """
+    descriptor = font.get("/FontDescriptor")
+    if _name(font.get("/Subtype")) != "/Type1" or descriptor is None or "/FontFile" not in descriptor:
+        return False
+    key = descriptor.FontFile.objgen
+    if key not in programs:
+        try:
+            programs[key] = psLib.suckfont(descriptor.FontFile.read_bytes())
+        except (pikepdf.PdfError, psLib.PSError):
+            programs[key] = {}  # unreadable program: not this measured defect; _simple_font_defect covers undecodable streams
+    program = programs[key]
+    glyphs = program.get("CharStrings")
+    if glyphs is None:
+        return False
+    encoding = font.get("/Encoding")
+    base = _name(encoding.get("/BaseEncoding")) if isinstance(encoding, pikepdf.Dictionary) else _name(encoding)
+    if base in ("", "None"):  # no base encoding named: the program's built-in one (PDF 32000 9.6.6.1)
+        builtin = program.get("Encoding")
+        names = dict(enumerate(StandardEncoding if isinstance(builtin, str) else builtin or []))
+    elif base == "/StandardEncoding":
+        names = dict(enumerate(StandardEncoding))
+    else:
+        names = {}  # ponytail: WinAnsi/MacRoman/MacExpert tables not built in; add them if a file needs it
+    if isinstance(encoding, pikepdf.Dictionary):
+        code = 0
+        for item in encoding.get("/Differences") or []:
+            if isinstance(item, pikepdf.Name):
+                names[code] = str(item)[1:]
+                code += 1
+            else:
+                code = int(item)
+    return any(code in names and names[code] not in glyphs for code in codes)
+
+
+def _truncated_post_table(font: Any) -> bool:
+    """True when an embedded TrueType program ends inside its 'post' 2.0 glyph index.
+
+    veraPDF then reports the font as not embedded (19005-1 6.3.4, 19005-2
+    6.2.11.4.1), on the fast path and after Ghostscript, which copies the table;
+    measured on pdf.js issue7074, where rewriting only the post version made the
+    output compliant. A short table length alone, with data after it, passes veraPDF.
+    """
+    if _name(font.get("/Subtype")) == "/Type0":
+        font = (font.get("/DescendantFonts") or [pikepdf.Dictionary()])[0]
+    descriptor = font.get("/FontDescriptor")
+    if descriptor is None or "/FontFile2" not in descriptor:
+        return False
+    try:
+        data = descriptor.FontFile2.read_bytes()
+        tables = SFNTReader(io.BytesIO(data)).tables
+    except (pikepdf.PdfError, TTLibError):
+        return False  # not an sfnt: the dictionary check and Ghostscript handle it
+    post, maxp = tables.get("post"), tables.get("maxp")
+    if post is None or maxp is None or post.length < 4 or maxp.length < 6:
+        return False
+    if data[post.offset:post.offset + 4] != b"\x00\x02\x00\x00":
+        return False
+    glyphs = int.from_bytes(data[maxp.offset + 4:maxp.offset + 6], "big")
+    return post.offset + 34 + 2 * glyphs > len(data)  # 32-byte header, numGlyphs, one index per glyph
+
+
 def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> None:
     if resources is None:
         return
@@ -394,7 +485,7 @@ def _scan_form(form: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> 
         return
     seen.add(form.objgen)
     _scan_resources(form.get("/Resources"), state, seen)
-    _scan_content(form, state)
+    _scan_content(form, state, form.get("/Resources"))
 
 
 def analyze_pdf(
@@ -429,6 +520,7 @@ def analyze_pdf(
         "transparency": False,
         "inline_interpolate": False,
         "transfer_functions": False,
+        "used_fonts": {},  # font key -> (font, codes shown)
     }
     forbidden_actions: set[str] = set()
 
@@ -486,7 +578,7 @@ def analyze_pdf(
         seen: set[tuple[int, int]] = set()
         for page in pdf.pages:
             _scan_resources(page.get("/Resources"), state, seen)
-            _scan_content(page, state)
+            _scan_content(page, state, page.get("/Resources"))
             group = page.get("/Group")
             if group and _name(group.get("/S")) == "/Transparency":
                 state["transparency"] = True
@@ -530,6 +622,16 @@ def analyze_pdf(
                         for stream in streams:
                             if isinstance(stream, pikepdf.Stream):
                                 _scan_form(stream, state, seen)
+
+        # Neither backend repairs these: Ghostscript copies a truncated post table and,
+        # measured with 10.08, drops the rest of a string after a missing glyph.
+        broken_font_programs: set[str] = set()
+        programs: dict[tuple[int, int], Any] = {}
+        for font, codes in state["used_fonts"].values():
+            if _type1_glyph_missing(font, codes, programs):
+                broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} lacks a glyph the content shows")
+            if _truncated_post_table(font):
+                broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} has a truncated 'post' table")
 
         existing_claim: dict[str, str] = {}
         try:
@@ -705,6 +807,15 @@ def analyze_pdf(
             Severity.WARNING,
             repairable=True,
             count=state["font_defects"],
+        )
+    if broken_font_programs:
+        report.add(
+            "broken_font_program",
+            f"Embedded font program(s) that PDF/A rejects and neither backend repairs: "
+            f"{'; '.join(sorted(broken_font_programs))}.",
+            Severity.ERROR,
+            repairable=False,
+            fonts=sorted(broken_font_programs),
         )
     if state["type0_fonts"]:
         report.add(
