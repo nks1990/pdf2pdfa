@@ -7,6 +7,8 @@ appropriately for their environment.
 
 from __future__ import annotations
 
+from decimal import Decimal
+from io import BytesIO
 import mmap
 from pathlib import Path
 import re
@@ -14,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 
+from fontTools.ttLib import TTFont, TTLibError
 import pikepdf
 
 from .._process import run_bounded
@@ -21,6 +24,38 @@ from ..icc import DEFAULT_ICC_PROFILE, read_icc_profile
 from ..preflight import _forbidden_actions, _inherited, _iter_embedded_files, _iter_outline
 from .base import BackendResult, BackendUnavailableError, ConversionBackendError
 from .pikepdf_backend import _repair_embedded_files, repair_pdfa_objects
+
+
+def _drop_empty_font_tables(pdf: pikepdf.Pdf) -> None:
+    """Remove zero-length tables from embedded TrueType programs.
+
+    cairo 1.16 subsets (measured: RFC 9110, RFC 9000) carry zero-length 'name',
+    'OS/2', 'cvt ', 'fpgm' and 'prep' tables. With them Ghostscript 10.08 stops
+    with /invalidfont when an annotation is drawn on a page using the font
+    (caused by 'name'), and an empty 'OS/2' makes it write the font unembedded
+    ("licensing restrictions"). A zero-length table holds no data at all, so
+    dropping it changes no glyph, metric or name.
+    """
+    for descriptor in pdf.objects:
+        program = descriptor.get("/FontFile2") if isinstance(descriptor, pikepdf.Dictionary) else None
+        if not isinstance(program, pikepdf.Stream):
+            continue
+        data = program.read_bytes()
+        if data[:4] not in (b"\x00\x01\x00\x00", b"true"):
+            continue  # not a single TrueType program; Ghostscript judges it
+        try:
+            font = TTFont(BytesIO(data))
+        except TTLibError:
+            continue  # unreadable table directory: left as is, Ghostscript stops on font errors
+        empty = [tag for tag, entry in font.reader.tables.items() if not entry.length]
+        if not empty:
+            continue
+        for tag in empty:
+            del font[tag]
+        repaired = BytesIO()
+        font.save(repaired)
+        program.write(repaired.getvalue())
+        program["/Length1"] = len(repaired.getvalue())
 
 
 def _strip_forbidden_actions(source: Path, target: Path, level: str) -> None:
@@ -71,6 +106,7 @@ def _strip_forbidden_actions(source: Path, target: Path, level: str) -> None:
         # pdfwrite copies annotation flags, OC configurations and file
         # specifications verbatim, so they need the fast path's repairs too.
         repair_pdfa_objects(pdf, level)
+        _drop_empty_font_tables(pdf)
         pdf.save(target)
 
 
@@ -132,6 +168,26 @@ def _rasterized_pages(source: Path, output: Path) -> list[int]:
             for number, (old, new) in enumerate(zip(before.pages, after.pages), 1)
             if _ONE_IMAGE.fullmatch(_content(new))
             and _draws_text_or_paths(old, _inherited(old.obj, "/Resources"), set())
+        ]
+
+
+def _pages_over_number_limit(output: Path) -> list[int]:
+    """1-based pages whose content holds a number beyond the PDF/A-1 limit of 32767.
+
+    19005-1 6.1.12 (veraPDF 6.1.12-2). Measured: Ghostscript 10.08 rewrote a line
+    of the USCIS I-9 with x = 64441.
+    """
+    with pikepdf.open(output) as pdf:
+        return [
+            number
+            for number, page in enumerate(pdf.pages, 1)
+            # ponytail: form XObjects are not scanned; pdfwrite inlined them in every measured output
+            if any(
+                abs(operand) > 32767
+                for operands, _ in pikepdf.parse_content_stream(page)
+                for operand in operands
+                if isinstance(operand, (int, Decimal))
+            )
         ]
 
 
@@ -321,10 +377,11 @@ class GhostscriptBackend:
             if part == "1":
                 try:
                     rasterized = _rasterized_pages(sanitized, output_path)
+                    over_limit = _pages_over_number_limit(output_path)
                 except pikepdf.PdfError as exc:
                     output_path.unlink()
                     raise ConversionBackendError(
-                        f"Could not check Ghostscript output for pages turned into images: {exc}"
+                        f"Could not check the Ghostscript output against PDF/A-1 limits: {exc}"
                     ) from exc
                 if rasterized:
                     output_path.unlink()
@@ -333,6 +390,12 @@ class GhostscriptBackend:
                         f"PDF/A-1 forbids transparency and the only way to keep {len(rasterized)} "
                         f"page(s) ({shown}) is to turn them into images; convert to 2b, "
                         "which allows transparency and keeps the text."
+                    )
+                if over_limit:
+                    output_path.unlink()
+                    raise ConversionBackendError(
+                        "PDF/A-1 limits numbers to 32767 and Ghostscript wrote a larger coordinate on "
+                        f"page(s) {', '.join(map(str, over_limit[:10]))}; convert to 2b, which has no such limit."
                     )
             if part == "3":
                 try:

@@ -145,7 +145,10 @@ def _repair_embedded_files(pdf: Pdf) -> None:
 
 
 def _repair_appearances(pdf: Pdf, level: str) -> None:
-    """19005-1 6.5.3 / 19005-2 6.3.3: /AP holds only /N, a button's /N a state dictionary."""
+    """19005-1 6.5.3 / 19005-2 6.3.3: /AP holds only /N, a button's /N a state dictionary.
+
+    Each /N stream also gets the /Subtype /Form a form XObject requires.
+    """
     for page in pdf.pages:
         for annot in page.obj.get("/Annots") or []:
             if level[0] != "1" and _draws_nothing(annot):
@@ -161,6 +164,14 @@ def _repair_appearances(pdf: Pdf, level: str) -> None:
                 if key in appearance:
                     del appearance[key]
             normal = appearance.get("/N")
+            states = [normal] if isinstance(normal, pikepdf.Stream) else (
+                normal.values() if isinstance(normal, Dictionary) else ()
+            )
+            for stream in states:
+                # An appearance is a form XObject (ISO 32000-1 12.5.5), which requires
+                # /Subtype; Ghostscript 10.08 stops with /undefined without it (USCIS I-9).
+                if isinstance(stream, pikepdf.Stream) and "/Subtype" not in stream:
+                    stream["/Subtype"] = Name.Form
             if isinstance(normal, pikepdf.Stream) and _inherited(annot, "/FT") == Name.Btn:
                 # One state showing the same stream: the page looks the same.
                 state = annot.get("/AS") or _inherited(annot, "/V")
@@ -170,7 +181,7 @@ def _repair_appearances(pdf: Pdf, level: str) -> None:
 
 
 def _repair_resources(pdf: Pdf, level: str) -> None:
-    """Interpolate false (19005-1 6.2.4, 19005-2 6.2.8); drop no-op TR/TR2 and, 2b+, /HTP.
+    """Interpolate false, no image /Alternates (19005-1 6.2.4, 19005-2 6.2.8); drop no-op TR/TR2 and, 2b+, /HTP.
 
     Preflight refuses transfer functions that are not Identity.
     """
@@ -178,6 +189,11 @@ def _repair_resources(pdf: Pdf, level: str) -> None:
         if isinstance(obj, pikepdf.Stream) and obj.get("/Subtype") == Name.Image:
             if obj.get("/Interpolate"):
                 obj["/Interpolate"] = False  # a rendering hint; the samples are unchanged
+            if "/Alternates" in obj:
+                # 19005-1 6.2.4 / 19005-2 6.2.8 forbid the key (veraPDF 6.2.4-1, 6.2.8-1); the base image is the
+                # one displayed, and Ghostscript's rewrite drops the alternates too.
+                logger.warning("Dropping /Alternates of image %s: PDF/A forbids alternate images", obj.objgen)
+                del obj["/Alternates"]
         if not isinstance(obj, (Dictionary, pikepdf.Stream)):
             continue
         resources = obj.get("/Resources")
@@ -311,6 +327,12 @@ class PikePDFBackend:
                 )
             }
             allowed = (_XMP_PREDEFINED_1 if level[0] == "1" else _XMP_PREDEFINED_2) | declared
+            for obj in pdf.objects:
+                # veraPDF checks every metadata stream against the XMP schemas; one of
+                # an image (Illustrator xmpMM:History) failed. Not drawn, so not kept.
+                if isinstance(obj, (Dictionary, pikepdf.Stream)) and "/Metadata" in obj and obj.objgen != pdf.Root.objgen:
+                    logger.warning("Dropping XMP metadata of object %s: only the document XMP is kept", obj.objgen)
+                    del obj["/Metadata"]
             now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
 
             # On exit pikepdf rewrites Info from XMP and drops Info keys with no
