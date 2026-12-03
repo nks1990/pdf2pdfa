@@ -238,8 +238,20 @@ def _repair_separations(pdf: Pdf) -> None:
                     separation[1] = Name(f"{name} ({known.index(key) + 1})")
 
 
+def _remove_embedded_files(pdf: Pdf) -> None:
+    """PDF/A-1 and -2 forbid attachments; preflight refuses the ones shown on a page."""
+    names = pdf.Root.get("/Names")
+    if names is not None and "/EmbeddedFiles" in names:
+        del names["/EmbeddedFiles"]
+    for obj in pdf.objects:
+        if isinstance(obj, (Dictionary, pikepdf.Stream)) and "/AF" in obj:
+            del obj["/AF"]
+
+
 def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     """Object-level repairs both backends need; Ghostscript copies these objects through."""
+    if level[0] != "3":
+        _remove_embedded_files(pdf)
     _repair_annotation_flags(pdf, level)
     _repair_appearances(pdf, level)
     _repair_resources(pdf, level)

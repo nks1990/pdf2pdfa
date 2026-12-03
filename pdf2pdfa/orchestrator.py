@@ -11,6 +11,7 @@ no candidate is published until those gates pass.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -38,6 +39,8 @@ from .security import decrypt_to_file, validate_input_file
 from .validator import ValidationResult, ValidatorUnavailableError, VeraPDFValidator
 
 BackendChoice = Literal["auto", "pikepdf", "ghostscript"]
+
+logger = logging.getLogger(__name__)
 
 
 class ConversionError(RuntimeError):
@@ -267,12 +270,14 @@ class ConversionOrchestrator:
                 )
 
         if any(issue.code == "embedded_files" for issue in report.issues):
-            # Neither backend removes attachments: Ghostscript 10.08 copies them
-            # through and its output failed veraPDF (1b 6.1.11, 2b 6.8).
+            # A portfolio or an attachment annotation: removing it changes the view.
             raise ConversionError(
                 f"Input has embedded files, which PDF/A-{policy.level} does not permit; "
                 "remove them first or convert to 3b"
             )
+        for issue in report.issues:
+            if issue.code == "embedded_files_removed":
+                logger.warning(issue.message)
         refused = [issue.message for issue in report.issues if issue.code in _UNREPAIRABLE]
         if refused:
             raise ConversionError(

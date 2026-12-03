@@ -100,8 +100,8 @@ The v4 pipeline is deliberately adaptive:
 
 | Profile | Supported | Notes |
 |---|---:|---|
-| PDF/A-1b | Yes | Transparency is flattened by the Ghostscript rewrite. Inputs with embedded files are refused. |
-| PDF/A-2b | Yes | Allows transparency; uses the v4 profile-aware pipeline. Inputs with embedded files are refused. |
+| PDF/A-1b | Yes | Transparency is flattened by the Ghostscript rewrite. Embedded files are left out of the output with a warning (portfolios and file attachment annotations are refused). |
+| PDF/A-2b | Yes | Allows transparency; uses the v4 profile-aware pipeline. Embedded files are left out of the output with a warning (portfolios and file attachment annotations are refused). |
 | PDF/A-3b | Yes | Supports the broader PDF/A-3 feature model, including embedded files. |
 
 Inputs that cannot be made compliant without hiding, exposing or inventing content are refused before any output is written: annotations flagged Hidden or NoView, annotations without an appearance stream (2b/3b; Popup, Link and zero-size ones are exempt), annotation types PDF/A does not permit, annotation opacity below 1 (1b), forms with `/NeedAppearances`, transfer functions, layers hidden by default (1b), and 3b embedded files with no file name. Missing annotation Print flags, down/rollover appearances, single-stream checkbox appearances, image interpolation, identity transfer functions, halftone origins (2b/3b), fully visible optional content (1b), undeclared XMP namespaces (dropped with a warning), optional content configuration names and 3b embedded-file metadata are repaired; see [docs/COMPLIANCE.md](docs/COMPLIANCE.md). These checks run even with `--no-validate`.

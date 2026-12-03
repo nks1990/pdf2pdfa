@@ -24,9 +24,10 @@ def test_transparency_differs_between_pdfa1_and_pdfa2(tmp_path):
 
 def test_attachments_are_only_allowed_by_pdfa3(tmp_path):
     source = attachment_pdf(tmp_path / "attachment.pdf")
-    assert "embedded_files" in _codes(analyze_pdf(source, "1b"))
-    assert "embedded_files" in _codes(analyze_pdf(source, "2b"))
-    assert "embedded_files" not in _codes(analyze_pdf(source, "3b"))
+    # Below 3b a document-level attachment is left out of the output, with a warning.
+    assert "embedded_files_removed" in _codes(analyze_pdf(source, "1b"))
+    assert "embedded_files_removed" in _codes(analyze_pdf(source, "2b"))
+    assert not {"embedded_files", "embedded_files_removed"} & set(_codes(analyze_pdf(source, "3b")))
 
 
 def test_javascript_is_rejected_by_all_supported_profiles(tmp_path):
