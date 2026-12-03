@@ -323,3 +323,60 @@ def test_page_ghostscript_cannot_fully_draw_is_refused(tmp_path):
     source = _page(tmp_path / "in.pdf", b"0.5 g 100 100 200 200 re f /Nope Do 300 300 100 100 re f")
     with pytest.raises(ConversionBackendError, match="exit 1"):
         GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
+
+
+def test_widget_appearance_without_subtype_converts(tmp_path):
+    # USCIS I-9: widget /AP /N streams lack /Subtype /Form; Ghostscript 10.08
+    # stopped with /undefined while drawing them.
+    def widget(pdf):
+        appearance = pdf.make_stream(b"0 0 1 rg 0 0 100 20 re f", BBox=[0, 0, 100, 20])
+        field = pdf.make_indirect(
+            Dictionary(
+                Type=Name.Annot, Subtype=Name.Widget, FT=Name.Tx, T=String("name"),
+                Rect=[100, 600, 200, 620], F=4, AP=Dictionary(N=appearance), P=pdf.pages[0].obj,
+            )
+        )
+        pdf.pages[0].obj["/Annots"] = Array([field])
+        pdf.Root["/AcroForm"] = Dictionary(Fields=Array([field]))
+
+    source = _page(tmp_path / "in.pdf", b"", build=widget)
+    GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
+    _assert_compliant(tmp_path / "out.pdf", "2b")
+
+
+def test_truetype_with_empty_tables_stays_embedded(tmp_path):
+    # cairo 1.16 subsets (RFC 9110, RFC 9000) carry zero-length 'name' and 'OS/2'
+    # tables: Ghostscript 10.08 stopped with /invalidfont drawing an annotation on
+    # a page using the font, and with 'name' alone repaired it left the font
+    # unembedded ("licensing restrictions").
+    ttlib = pytest.importorskip("fontTools.ttLib")
+    from fontTools.ttLib.tables.DefaultTable import DefaultTable
+
+    ttf = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"
+    if not ttf.is_file():
+        pytest.skip("needs a local TrueType font (arial.ttf)")
+    font = ttlib.TTFont(str(ttf))
+    for tag in [t for t in font.keys() if t not in {"GlyphOrder", "head", "hhea", "maxp", "loca", "glyf", "hmtx", "cmap"}]:
+        del font[tag]
+    for tag in ("name", "OS/2"):
+        font[tag] = DefaultTable(tag)
+        font[tag].data = b""
+    program = tmp_path / "cairo-like.ttf"
+    font.save(str(program))
+
+    def truetype(pdf):
+        descriptor = Dictionary(
+            Type=Name.FontDescriptor, FontName=Name("/ArialMT"), Flags=32,
+            FontBBox=[-665, -325, 2000, 1040], ItalicAngle=0, Ascent=905,
+            Descent=-212, CapHeight=716, StemV=80, FontFile2=pdf.make_stream(program.read_bytes()),
+        )
+        widths = [font["hmtx"][font.getBestCmap()[c]][0] * 1000 // 2048 for c in range(32, 127)]
+        pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F1=pdf.make_indirect(Dictionary(
+            Type=Name.Font, Subtype=Name.TrueType, BaseFont=Name("/ArialMT"), FirstChar=32, LastChar=126,
+            Widths=widths, Encoding=Name.WinAnsiEncoding, FontDescriptor=pdf.make_indirect(descriptor),
+        ))))
+        pdf.pages[0].obj["/Annots"] = Array([_link(pdf, A=Dictionary(S=Name.URI, URI=String("https://example.org")))])
+
+    source = _page(tmp_path / "in.pdf", b"BT /F1 24 Tf 72 600 Td (Hello) Tj ET", build=truetype)
+    GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
+    _assert_compliant(tmp_path / "out.pdf", "2b")

@@ -145,7 +145,10 @@ def _repair_embedded_files(pdf: Pdf) -> None:
 
 
 def _repair_appearances(pdf: Pdf, level: str) -> None:
-    """19005-1 6.5.3 / 19005-2 6.3.3: /AP holds only /N, a button's /N a state dictionary."""
+    """19005-1 6.5.3 / 19005-2 6.3.3: /AP holds only /N, a button's /N a state dictionary.
+
+    Each /N stream also gets the /Subtype /Form a form XObject requires.
+    """
     for page in pdf.pages:
         for annot in page.obj.get("/Annots") or []:
             if level[0] != "1" and _draws_nothing(annot):
@@ -161,6 +164,14 @@ def _repair_appearances(pdf: Pdf, level: str) -> None:
                 if key in appearance:
                     del appearance[key]
             normal = appearance.get("/N")
+            states = [normal] if isinstance(normal, pikepdf.Stream) else (
+                normal.values() if isinstance(normal, Dictionary) else ()
+            )
+            for stream in states:
+                # An appearance is a form XObject (ISO 32000-1 12.5.5), which requires
+                # /Subtype; Ghostscript 10.08 stops with /undefined without it (USCIS I-9).
+                if isinstance(stream, pikepdf.Stream) and "/Subtype" not in stream:
+                    stream["/Subtype"] = Name.Form
             if isinstance(normal, pikepdf.Stream) and _inherited(annot, "/FT") == Name.Btn:
                 # One state showing the same stream: the page looks the same.
                 state = annot.get("/AS") or _inherited(annot, "/V")

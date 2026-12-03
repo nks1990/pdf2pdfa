@@ -2,6 +2,14 @@
 
 All notable changes are documented here. The project follows semantic versioning for public Python/CLI behavior.
 
+## Unreleased
+
+- **Fixed: RFC 9110, RFC 9000 and the USCIS I-9 form were refused at every level.** Two input defects made Ghostscript stop on page 1:
+  - cairo 1.16 TrueType subsets carry zero-length `name`, `OS/2`, `cvt `, `fpgm` and `prep` tables. The empty `name` caused `/invalidfont` when an annotation was drawn on a page using the font. The empty `OS/2` made Ghostscript write the font unembedded ("licensing restrictions"). Zero-length tables are now dropped before Ghostscript runs. They hold no data, so no glyph or metric changes.
+  - Widget appearance streams without `/Subtype /Form` caused `/undefined`. The missing `/Subtype` is now added; every PDF/A level requires it of a form XObject.
+
+  Measured at 1b and 2b: page count is unchanged. Every glyph outline shown on every page is identical between input and output. Extracted text per page has the same characters, with only the extraction order differing on 4, 10 and 4 pages. Both RFCs and the I-9 at 2b pass veraPDF. The I-9 at 1b still fails 6.1.12-2, the open coordinate-limit issue below.
+
 ## 4.0.1
 
 - **Fixed: pages could come out blank in a file stamped PDF/A.** When Ghostscript met an error inside a page (`/invalidfont` on a cairo TrueType font) it dropped what it could not process, exited 0, and veraPDF still passed the output. Measured on RFC 9110 and RFC 9000: every page lost over 95% of its ink when rendered. Ghostscript now stops at the first such error (`-dPDFSTOPONERROR`) and the conversion is refused. On 25 ordinary documents this refuses 3 that were converted before: the two RFCs, and one form (USCIS I-9) whose pages showed no visible change.
