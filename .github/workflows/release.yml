@@ -1,17 +1,106 @@
-name: Publish to PyPI
+name: Test and publish
 
-# Release-only automation. There is intentionally no push/PR CI workflow;
-# the test suite runs here so a red suite blocks publication.
+# Project policy: no push/pull-request CI. The suite runs here, with real
+# Ghostscript and veraPDF (without them the compliance tests skip and prove
+# nothing), on a release tag and on a manual run. Only a tag builds and publishes.
 on:
   push:
     tags:
       - "v*.*.*"
+    branches: [ci/cross-platform]  # TEMP: remove before merge
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  VERAPDF_VERSION: "1.26.5"
+  VERAPDF_SHA256: daf0a116c137cdbb25253eec24ec6fc7900759f6d01630c3bdc7da6dc1f2292f
+
 jobs:
+  test:
+    name: ${{ matrix.os }} / py${{ matrix.python }} ${{ matrix.pikepdf }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.13" }
+          # Oldest supported Python with the oldest supported pikepdf.
+          - { os: ubuntu-latest, python: "3.10", pikepdf: "pikepdf==10.3.0" }
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install Ghostscript
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q ghostscript ;;
+            macOS) brew install ghostscript ;;
+            Windows)
+              choco install ghostscript --no-progress -y
+              cygpath -w "$(ls -d "/c/Program Files/gs"/gs*/bin | tail -n 1)" >> "$GITHUB_PATH"
+              ;;
+          esac
+
+      - name: Install veraPDF
+        run: |
+          minor="${VERAPDF_VERSION%.*}"
+          curl -fsSL -o verapdf.zip \
+            "https://software.verapdf.org/releases/${minor}/verapdf-greenfield-${VERAPDF_VERSION}-installer.zip"
+          echo "${VERAPDF_SHA256}  verapdf.zip" | shasum -a 256 -c -
+          unzip -q verapdf.zip
+          target="${RUNNER_TEMP//\\//}/verapdf"
+          cat > auto-install.xml <<EOF
+          <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+          <AutomatedInstallation langpack="eng">
+            <com.izforge.izpack.panels.htmlhello.HTMLHelloPanel id="welcome"/>
+            <com.izforge.izpack.panels.target.TargetPanel id="install_dir">
+              <installpath>${target}</installpath>
+            </com.izforge.izpack.panels.target.TargetPanel>
+            <com.izforge.izpack.panels.packs.PacksPanel id="sdk_pack_select">
+              <pack index="0" name="veraPDF GUI" selected="true"/>
+              <pack index="1" name="veraPDF Batch files" selected="true"/>
+              <pack index="2" name="veraPDF Validation model" selected="false"/>
+              <pack index="3" name="veraPDF Documentation" selected="false"/>
+              <pack index="4" name="veraPDF Sample Plugins" selected="false"/>
+            </com.izforge.izpack.panels.packs.PacksPanel>
+            <com.izforge.izpack.panels.install.InstallPanel id="install"/>
+            <com.izforge.izpack.panels.finish.FinishPanel id="finish"/>
+          </AutomatedInstallation>
+          EOF
+          java -jar "verapdf-greenfield-${VERAPDF_VERSION}/verapdf-izpack-installer-${VERAPDF_VERSION}.jar" auto-install.xml
+          rm -rf verapdf.zip auto-install.xml "verapdf-greenfield-${VERAPDF_VERSION}"
+          echo "${target}" >> "$GITHUB_PATH"
+
+      - name: Install package
+        run: python -m pip install ".[test]" ${{ matrix.pikepdf }}
+
+      - name: Tool versions
+        run: |
+          python -c "import pikepdf; print('pikepdf', pikepdf.__version__)"
+          "$(command -v gs || command -v gswin64c)" --version
+          verapdf --version
+
+      - name: Run test suite
+        run: python -m pytest -rs | tee pytest.log
+
+      - name: Fail if a compliance test skipped for a missing tool
+        run: "! grep -E 'SKIPPED.*(veraPDF|Ghostscript)' pytest.log"
+
   build:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
     steps:
@@ -26,9 +115,6 @@ jobs:
 
       - name: Verify tag and release layout
         run: python scripts/release_check.py
-
-      - name: Run test suite
-        run: python -m pytest
 
       - name: Build distributions
         run: python -m build

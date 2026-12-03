@@ -1,6 +1,6 @@
 # Testing
 
-The test strategy is layered because no single technique can prove both PDF/A conformance and preservation fidelity. The repository intentionally has no push/pull-request CI workflow; these checks are run manually before merging and releasing. The tag-triggered release workflow runs the pytest suite before building, so a failing suite blocks publication (tests that need Ghostscript or veraPDF skip there, because the runner has neither).
+The test strategy is layered because no single technique can prove both PDF/A conformance and preservation fidelity. The repository intentionally has no push/pull-request CI workflow; these checks are run manually before merging and releasing. The release workflow (`.github/workflows/release.yml`) runs the pytest suite with real Ghostscript and veraPDF on Linux, Windows and macOS, on a release tag and on a manual run (`gh workflow run release.yml`); a failing suite, or a compliance test skipped for a missing tool, blocks publication. Only a tag builds and publishes.
 
 ## Fast quality gate
 

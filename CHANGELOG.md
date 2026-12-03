@@ -4,6 +4,10 @@ All notable changes are documented here. The project follows semantic versioning
 
 ## Unreleased
 
+### Release gate
+
+The release workflow now runs the suite with real Ghostscript and veraPDF on Linux, Windows and macOS before building, and can be started by hand without publishing.
+
 ### Changed: default validation
 
 - **The default changed: conversion now validates with veraPDF whenever veraPDF is available.** `validate` (library) defaults to `None` instead of `False`; the CLI `--validate` flag became a `--validate/--no-validate` pair with no flag meaning the same default. A non-compliant candidate is no longer published silently when veraPDF is installed: `auto` falls back to Ghostscript, otherwise the conversion is refused. Each conversion now costs one veraPDF run (measured about 1.1 s for a 1-page and 1.4 s for a 100-page simple file). An already-valid PDF/A input is now copied byte-for-byte by default instead of rewritten.
