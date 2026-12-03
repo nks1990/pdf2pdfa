@@ -15,7 +15,7 @@ from pikepdf.models.metadata import decode_pdf_date
 from ..colorspace import normalize_resource_color_spaces
 from ..fonts import embed_missing_fonts
 from ..icc import DEFAULT_ICC_PROFILE, embed_icc_profile
-from ..preflight import _iter_embedded_files, _optional_content_hides
+from ..preflight import _draws_nothing, _inherited, _iter_embedded_files, _optional_content_hides
 from .base import BackendResult, ConversionBackendError
 
 logger = logging.getLogger(__name__)
@@ -144,21 +144,16 @@ def _repair_embedded_files(pdf: Pdf) -> None:
             associated.add(spec.objgen)
 
 
-def _inherited(field: Dictionary, key: str):
-    """A form field attribute, looked up through /Parent (PDF 32000 12.7.3.1)."""
-    seen: set[tuple[int, int]] = set()
-    while isinstance(field, Dictionary) and field.objgen not in seen:
-        if key in field:
-            return field[key]
-        seen.add(field.objgen)
-        field = field.get("/Parent")
-    return None
-
-
-def _repair_appearances(pdf: Pdf) -> None:
+def _repair_appearances(pdf: Pdf, level: str) -> None:
     """19005-1 6.5.3 / 19005-2 6.3.3: /AP holds only /N, a button's /N a state dictionary."""
     for page in pdf.pages:
         for annot in page.obj.get("/Annots") or []:
+            if level[0] != "1" and _draws_nothing(annot):
+                rect = [float(v) for v in annot.get("/Rect") or (0, 0, 0, 0)]
+                blank = pdf.make_stream(b"")
+                blank["/Type"], blank["/Subtype"] = Name.XObject, Name.Form
+                blank["/BBox"] = Array([0, 0, abs(rect[2] - rect[0]), abs(rect[3] - rect[1])])
+                annot["/AP"] = Dictionary(N=blank)
             appearance = annot.get("/AP")
             if not isinstance(appearance, Dictionary):
                 continue
@@ -198,15 +193,61 @@ def _repair_resources(pdf: Pdf, level: str) -> None:
                 del state["/HTP"]
 
 
+def _content_key(obj) -> bytes:
+    if isinstance(obj, pikepdf.Stream):
+        return obj.read_raw_bytes() + obj.stream_dict.unparse(resolved=True)
+    return obj.unparse(resolved=True)
+
+
+def _separations(value, depth: int = 0):
+    """Separation arrays in a colour space value, including an Indexed base."""
+    if isinstance(value, Array) and depth < 4:
+        if len(value) == 4 and value[0] == Name.Separation:
+            yield value
+        for item in value:
+            yield from _separations(item, depth + 1)
+
+
+def _repair_separations(pdf: Pdf) -> None:
+    """19005-2 6.2.4.4: Separation arrays with one name share alternate and tint transform.
+
+    A file that defines one ink name twice (measured: a Pantone as Lab and as
+    CMYK) keeps both colours: the later definition gets a numbered name, so
+    every page paints as before. /Colorants of DeviceN spaces are not covered.
+    """
+    definitions: dict[str, list[bytes]] = {}
+    for obj in pdf.objects:
+        if isinstance(obj, Array):
+            spaces = [obj]
+        elif isinstance(obj, (Dictionary, pikepdf.Stream)):
+            resources = obj.get("/Resources")
+            spaces = [obj.get("/ColorSpace"), resources.get("/ColorSpace") if isinstance(resources, Dictionary) else None]
+            spaces = [v for s in spaces for v in (s.values() if isinstance(s, Dictionary) else [s])]
+        else:
+            continue
+        for space in spaces:
+            for separation in _separations(space):
+                name = str(separation[1])
+                if name in ("/All", "/None"):
+                    continue
+                key = _content_key(separation[2]) + b"|" + _content_key(separation[3])
+                known = definitions.setdefault(name, [])
+                if key not in known:
+                    known.append(key)
+                if known.index(key):
+                    separation[1] = Name(f"{name} ({known.index(key) + 1})")
+
+
 def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     """Object-level repairs both backends need; Ghostscript copies these objects through."""
     _repair_annotation_flags(pdf, level)
-    _repair_appearances(pdf)
+    _repair_appearances(pdf, level)
     _repair_resources(pdf, level)
     if level[0] == "1" and "/OCProperties" in pdf.Root and not _optional_content_hides(pdf):
         del pdf.Root["/OCProperties"]  # 19005-1 6.1.13; nothing was hidden, nothing changes
     if level[0] != "1":
         _repair_optional_content(pdf)
+        _repair_separations(pdf)
     if level[0] == "3":
         _repair_embedded_files(pdf)
 

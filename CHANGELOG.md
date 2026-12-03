@@ -11,6 +11,13 @@ Measured on 30 real PDFs (pdf.js test corpus), converting without validation and
 - Still not detected without veraPDF: an embedded font program that is itself broken.
 - `scripts/corpus_report.py` runs this measurement on any folder of PDFs.
 
+Measured the same way on 25 ordinary public documents (papers, tax forms, RFCs, manuals, court opinions): compliant went from 17 to 18 at 1b and from 14 to 19 at 2b.
+
+- A form widget for which a viewer paints nothing (an empty text field, a pushbutton without caption or border) and that has no appearance stream is no longer refused at 2b/3b: it gets an empty appearance. A field with a value, a border or a background is still refused.
+- Ghostscript 10.08 damaged a bookmark whose action is an indirect object (measured with bookmarks into another file): the action is now made direct before Ghostscript runs.
+- A file that defines one Separation ink name with two different colours (measured: a Pantone as Lab and as CMYK) failed PDF/A-2 6.2.4.4. The later definition now gets a numbered name; every page paints as before.
+- Still open, found by this measurement: embedded files are refused at 1b/2b (5 of 25 documents); at 1b Ghostscript can write coordinates above the PDF/A-1 limit of 32767 for a line stroked under a strongly stretched transform (1 document, veraPDF 6.1.12-2); a subset font that lacks a glyph the page uses is only seen by veraPDF (1 document).
+
 ## 4.0.0
 
 ### Release gate
