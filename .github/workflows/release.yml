@@ -1,12 +1,14 @@
 name: Test and publish
 
-# Project policy: no push/pull-request CI. The suite runs here, with real
-# Ghostscript and veraPDF (without them the compliance tests skip and prove
-# nothing), on a release tag and on a manual run. Only a tag builds and publishes.
+# The suite runs with real Ghostscript and veraPDF (without them the compliance
+# tests skip and prove nothing) on every push to main, pull request, release
+# tag and manual run. Only a tag builds and publishes.
 on:
   push:
+    branches: [main]
     tags:
       - "v*.*.*"
+  pull_request:
   workflow_dispatch:
 
 permissions:

@@ -6,7 +6,7 @@ All notable changes are documented here. The project follows semantic versioning
 
 ### Release gate
 
-The release workflow now runs the suite with real Ghostscript and veraPDF on Linux, Windows and macOS before building, and can be started by hand without publishing.
+The release workflow now runs the suite with real Ghostscript and veraPDF on Linux, Windows and macOS before building. It also runs on every push to `main`, pull request and manual run, without publishing; this reverses the earlier no-CI policy.
 
 ### Changed: default validation
 

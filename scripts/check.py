@@ -1,4 +1,4 @@
-"""Manual quality gate used instead of push/pull-request CI."""
+"""Local quality gate; CI runs the suite on push and pull request."""
 
 from __future__ import annotations
 
