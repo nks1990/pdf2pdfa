@@ -4,6 +4,12 @@ All notable changes are documented here. The project follows semantic versioning
 
 ## Unreleased
 
+- **Fixed: a 1b output could hold a number beyond the PDF/A-1 limit.** Ghostscript rescales some stroked lines and writes coordinates above 32767 (measured on the USCIS I-9, veraPDF 6.1.12-2). Such a 1b conversion is now refused with the page numbers and "convert to 2b"; 2b has no such limit.
+- **Fixed: RFC 9110, RFC 9000 and the USCIS I-9 form were refused at every level.** Two input defects made Ghostscript stop on page 1:
+  - cairo 1.16 TrueType subsets carry zero-length `name`, `OS/2`, `cvt `, `fpgm` and `prep` tables. The empty `name` caused `/invalidfont` when an annotation was drawn on a page using the font. The empty `OS/2` made Ghostscript write the font unembedded ("licensing restrictions"). Zero-length tables are now dropped before Ghostscript runs. They hold no data, so no glyph or metric changes.
+  - Widget appearance streams without `/Subtype /Form` caused `/undefined`. The missing `/Subtype` is now added; every PDF/A level requires it of a form XObject.
+
+  Measured at 1b and 2b: page count is unchanged. Every glyph outline shown on every page is identical between input and output. Extracted text per page has the same characters, with only the extraction order differing on 4, 10 and 4 pages. Both RFCs and the I-9 at 2b pass veraPDF. A second renderer (pdfium) shows the same dark pixels per page in input and output (largest total difference 1%). The I-9 at 1b is refused for the number limit above.
 - **Fixed: three more inputs came out stamped PDF/A without validation although veraPDF rejected them.**
   - An embedded Type1 font that lacks a glyph the page shows (pdfTeX subsets without `/space`; veraPDF 6.2.11.4.1-2) and a TrueType program that ends inside its `post` 2.0 table (veraPDF 6.3.4-1 / 6.2.11.4.1-1) are now refused (`broken_font_program`). Neither backend repairs them: Ghostscript 10.08 copies the `post` table, and after a missing glyph it drops the rest of the string (measured: on one 46-page paper the words fell from 13600 to 7928 while veraPDF passed the output). Type1 codes whose name comes from a WinAnsi/MacRoman base encoding are not checked yet.
   - An image `/Alternates` array (veraPDF 6.2.4-1 / 6.2.8-1) is dropped; the base image is the one displayed.
