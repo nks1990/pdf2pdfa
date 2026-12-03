@@ -274,6 +274,10 @@ class GhostscriptBackend:
                 "-dNOPAUSE",
                 "-dSAFER",
                 "-dPDFACompatibilityPolicy=1",
+                # Without this Ghostscript ignores an error inside a page and writes the
+                # page without the content it could not process (measured: /invalidfont
+                # on a cairo TrueType font, four blank pages, veraPDF compliant).
+                "-dPDFSTOPONERROR",
                 "-sDEVICE=pdfwrite",
                 f"-dCompatibilityLevel={compatibility}",
                 f"-sColorConversionStrategy={color_strategy}",

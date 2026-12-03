@@ -4,6 +4,8 @@ All notable changes are documented here. The project follows semantic versioning
 
 ## Unreleased
 
+- **Fixed: pages could come out blank in a file stamped PDF/A.** When Ghostscript met an error inside a page (measured: `/invalidfont` on RFC 9110, four pages) it dropped the rest of that page, exited 0, and veraPDF still passed the output. Ghostscript now stops at the first such error (`-dPDFSTOPONERROR`) and the conversion is refused. On 25 ordinary documents this refuses 3 that were converted before; all 3 failed the strict visual comparison.
+
 - **Changed: a page is never turned into an image.** PDF/A-1 forbids transparency and Ghostscript writes a page that uses it as one 720 dpi picture, so the text could no longer be selected or searched. Such a 1b conversion is now refused with the page numbers and the advice to convert to 2b, which allows transparency. On 25 ordinary documents this refuses 9 that 4.0.0 converted with image pages; all 9 convert at 2b with their text.
 
 Measured on 30 real PDFs (pdf.js test corpus), converting without validation and checking every output with veraPDF: 7 of 30 were stamped PDF/A although non-compliant; 1 of 30 after these changes.

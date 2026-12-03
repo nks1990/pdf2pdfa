@@ -314,3 +314,12 @@ def test_bookmark_into_another_file_survives_ghostscript(tmp_path, level):
     assert _convert(tmp_path, source, level, backend="ghostscript").backend == "ghostscript"
     with Pdf.open(tmp_path / f"out-{level}.pdf") as pdf:
         assert pdf.Root.Outlines.First.A.F == "other.pdf"
+
+
+def test_page_ghostscript_cannot_fully_draw_is_refused(tmp_path):
+    # Ghostscript reports an error inside the page (here an XObject that does not
+    # exist). By default it carries on and exits 0; measured on RFC 9110, an
+    # /invalidfont error left four pages blank in a veraPDF-compliant output.
+    source = _page(tmp_path / "in.pdf", b"0.5 g 100 100 200 200 re f /Nope Do 300 300 100 100 re f")
+    with pytest.raises(ConversionBackendError, match="exit 1"):
+        GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
