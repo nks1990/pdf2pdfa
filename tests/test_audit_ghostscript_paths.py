@@ -24,13 +24,15 @@ from pdf2pdfa.icc import read_icc_profile
 _FAKE_GS = r'''
 import json, pathlib, sys
 args = sys.argv[1:]
+FAKE_OUTPUT = b"%PDF-1.7 fake" if "plain" in pathlib.Path(sys.argv[0]).parent.name else b"%PDF-1.7 fake pdfaid:part"
 out = next(a.split("=", 1)[1] for a in args if a.startswith("-sOutputFile="))
 ps = next(a for a in args if a.endswith("PDFA_def.ps"))
 pathlib.Path(sys.argv[0]).with_name("record.json").write_text(
     json.dumps({"args": args, "ps": pathlib.Path(ps).read_bytes().decode("latin-1")}),
     encoding="utf-8",
 )
-pathlib.Path(out).write_bytes(b"%PDF-1.7 fake")
+# pdfaid:part is what marks an output that Ghostscript kept PDF/A.
+pathlib.Path(out).write_bytes(FAKE_OUTPUT)
 '''
 
 
@@ -76,7 +78,7 @@ def test_ghostscript_writes_directly_to_requested_output(tmp_path):
 
     assert f"-sOutputFile={output.resolve()}" in _record(launcher)["args"]
     assert result.output_path == output.resolve()
-    assert output.read_bytes() == b"%PDF-1.7 fake"
+    assert output.read_bytes() == b"%PDF-1.7 fake pdfaid:part"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="UNC admin share is Windows-only")
@@ -92,7 +94,7 @@ def test_ghostscript_output_on_another_volume(tmp_path):
 
     GhostscriptBackend(str(launcher)).convert(_source(tmp_path), output, level="2b")
 
-    assert (tmp_path / "out.pdf").read_bytes() == b"%PDF-1.7 fake"
+    assert (tmp_path / "out.pdf").read_bytes() == b"%PDF-1.7 fake pdfaid:part"
 
 
 def test_non_ascii_temp_dir_and_icc_name(tmp_path, monkeypatch):
