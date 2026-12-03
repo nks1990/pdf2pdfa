@@ -4,6 +4,7 @@ All notable changes are documented here. The project follows semantic versioning
 
 ## Unreleased
 
+- **Fixed: a 1b output could hold a number beyond the PDF/A-1 limit.** Ghostscript rescales some stroked lines and writes coordinates above 32767 (measured on the USCIS I-9, veraPDF 6.1.12-2). Such a 1b conversion is now refused with the page numbers and "convert to 2b"; 2b has no such limit.
 - **Fixed: RFC 9110, RFC 9000 and the USCIS I-9 form were refused at every level.** Two input defects made Ghostscript stop on page 1:
   - cairo 1.16 TrueType subsets carry zero-length `name`, `OS/2`, `cvt `, `fpgm` and `prep` tables. The empty `name` caused `/invalidfont` when an annotation was drawn on a page using the font. The empty `OS/2` made Ghostscript write the font unembedded ("licensing restrictions"). Zero-length tables are now dropped before Ghostscript runs. They hold no data, so no glyph or metric changes.
   - Widget appearance streams without `/Subtype /Form` caused `/undefined`. The missing `/Subtype` is now added; every PDF/A level requires it of a form XObject.

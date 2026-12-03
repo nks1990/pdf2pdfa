@@ -7,6 +7,7 @@ appropriately for their environment.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from io import BytesIO
 import mmap
 from pathlib import Path
@@ -167,6 +168,26 @@ def _rasterized_pages(source: Path, output: Path) -> list[int]:
             for number, (old, new) in enumerate(zip(before.pages, after.pages), 1)
             if _ONE_IMAGE.fullmatch(_content(new))
             and _draws_text_or_paths(old, _inherited(old.obj, "/Resources"), set())
+        ]
+
+
+def _pages_over_number_limit(output: Path) -> list[int]:
+    """1-based pages whose content holds a number beyond the PDF/A-1 limit of 32767.
+
+    19005-1 6.1.12 (veraPDF 6.1.12-2). Measured: Ghostscript 10.08 rewrote a line
+    of the USCIS I-9 with x = 64441.
+    """
+    with pikepdf.open(output) as pdf:
+        return [
+            number
+            for number, page in enumerate(pdf.pages, 1)
+            # ponytail: form XObjects are not scanned; pdfwrite inlined them in every measured output
+            if any(
+                abs(operand) > 32767
+                for operands, _ in pikepdf.parse_content_stream(page)
+                for operand in operands
+                if isinstance(operand, (int, Decimal))
+            )
         ]
 
 
@@ -356,10 +377,11 @@ class GhostscriptBackend:
             if part == "1":
                 try:
                     rasterized = _rasterized_pages(sanitized, output_path)
+                    over_limit = _pages_over_number_limit(output_path)
                 except pikepdf.PdfError as exc:
                     output_path.unlink()
                     raise ConversionBackendError(
-                        f"Could not check Ghostscript output for pages turned into images: {exc}"
+                        f"Could not check the Ghostscript output against PDF/A-1 limits: {exc}"
                     ) from exc
                 if rasterized:
                     output_path.unlink()
@@ -368,6 +390,12 @@ class GhostscriptBackend:
                         f"PDF/A-1 forbids transparency and the only way to keep {len(rasterized)} "
                         f"page(s) ({shown}) is to turn them into images; convert to 2b, "
                         "which allows transparency and keeps the text."
+                    )
+                if over_limit:
+                    output_path.unlink()
+                    raise ConversionBackendError(
+                        "PDF/A-1 limits numbers to 32767 and Ghostscript wrote a larger coordinate on "
+                        f"page(s) {', '.join(map(str, over_limit[:10]))}; convert to 2b, which has no such limit."
                     )
             if part == "3":
                 try:

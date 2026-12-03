@@ -325,6 +325,16 @@ def test_page_ghostscript_cannot_fully_draw_is_refused(tmp_path):
         GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
 
 
+def test_number_beyond_the_pdfa1_limit_is_refused_at_1b(tmp_path):
+    # USCIS I-9: Ghostscript rescales a line stroked under a narrow matrix and
+    # writes x = 36400 here; PDF/A-1 allows 32767 at most (veraPDF 6.1.12-2).
+    source = _page(tmp_path / "in.pdf", b"q 0.04 0 0 1 0 0 cm 2 w 2500 100 m 7000 100 l S Q")
+    with pytest.raises(ConversionBackendError, match="convert to 2b"):
+        GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="1b")
+    assert not (tmp_path / "out.pdf").exists()
+    GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
+
+
 def test_widget_appearance_without_subtype_converts(tmp_path):
     # USCIS I-9: widget /AP /N streams lack /Subtype /Form; Ghostscript 10.08
     # stopped with /undefined while drawing them.
