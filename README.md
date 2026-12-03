@@ -100,7 +100,7 @@ The v4 pipeline is deliberately adaptive:
 
 | Profile | Supported | Notes |
 |---|---:|---|
-| PDF/A-1b | Yes | Transparency is flattened by the Ghostscript rewrite. Embedded files are left out of the output with a warning (portfolios and file attachment annotations are refused). |
+| PDF/A-1b | Yes | A page that uses transparency is refused (Ghostscript can only keep it as an image); convert to 2b. Embedded files are left out of the output with a warning (portfolios and file attachment annotations are refused). |
 | PDF/A-2b | Yes | Allows transparency; uses the v4 profile-aware pipeline. Embedded files are left out of the output with a warning (portfolios and file attachment annotations are refused). |
 | PDF/A-3b | Yes | Supports the broader PDF/A-3 feature model, including embedded files. |
 

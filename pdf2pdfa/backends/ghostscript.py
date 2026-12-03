@@ -18,7 +18,7 @@ import pikepdf
 
 from .._process import run_bounded
 from ..icc import DEFAULT_ICC_PROFILE, read_icc_profile
-from ..preflight import _forbidden_actions, _iter_embedded_files, _iter_outline
+from ..preflight import _forbidden_actions, _inherited, _iter_embedded_files, _iter_outline
 from .base import BackendResult, BackendUnavailableError, ConversionBackendError
 from .pikepdf_backend import _repair_embedded_files, repair_pdfa_objects
 
@@ -86,6 +86,53 @@ def _repair_output_embedded_files(path: Path) -> None:
             return
         _repair_embedded_files(pdf)
         pdf.save(path)
+
+
+def _content(page) -> bytes:
+    contents = page.obj.get("/Contents")
+    if contents is None:
+        return b""
+    parts = contents if isinstance(contents, pikepdf.Array) else [contents]
+    return b" ".join(part.read_bytes() for part in parts)
+
+
+_ONE_IMAGE = re.compile(rb"\s*q [-\d. ]+ cm\s+q [-\d. ]+ cm\s+/\S+ Do\s+Q\s+Q\s*")
+_DRAWING = {"Tj", "TJ", "'", '"', "f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh"}
+
+
+def _draws_text_or_paths(content, resources, seen: set) -> bool:
+    """True when a page or form paints anything other than images."""
+    xobjects = resources.get("/XObject") if resources is not None else None
+    for operands, operator in pikepdf.parse_content_stream(content):
+        if str(operator) in _DRAWING:
+            return True
+        if str(operator) == "Do" and xobjects is not None:
+            form = xobjects.get(operands[0])
+            if (
+                form is not None
+                and form.get("/Subtype") == pikepdf.Name.Form
+                and form.objgen not in seen
+            ):
+                seen.add(form.objgen)
+                if _draws_text_or_paths(form, form.get("/Resources"), seen):
+                    return True
+    return False
+
+
+def _rasterized_pages(source: Path, output: Path) -> list[int]:
+    """Pages (1-based) that Ghostscript replaced by one picture of the page.
+
+    PDF/A-1 forbids transparency. Ghostscript 10.08 writes a page that uses it
+    as a single 720 dpi image (measured: content "q .1 0 0 .1 0 0 cm q W 0 0
+    -H 0 H cm /R Do Q Q"), so its text can no longer be selected or searched.
+    """
+    with pikepdf.open(source) as before, pikepdf.open(output) as after:
+        return [
+            number
+            for number, (old, new) in enumerate(zip(before.pages, after.pages), 1)
+            if _ONE_IMAGE.fullmatch(_content(new))
+            and _draws_text_or_paths(old, _inherited(old.obj, "/Resources"), set())
+        ]
 
 
 def _declares_pdfa(path: Path) -> bool:
@@ -267,6 +314,22 @@ class GhostscriptBackend:
                     f"Ghostscript could not keep the file PDF/A-{level} and wrote an ordinary PDF: "
                     f"{completed.stderr.strip()[-2000:]}"
                 )
+            if part == "1":
+                try:
+                    rasterized = _rasterized_pages(sanitized, output_path)
+                except pikepdf.PdfError as exc:
+                    output_path.unlink()
+                    raise ConversionBackendError(
+                        f"Could not check Ghostscript output for pages turned into images: {exc}"
+                    ) from exc
+                if rasterized:
+                    output_path.unlink()
+                    shown = ", ".join(map(str, rasterized[:10])) + (", ..." if len(rasterized) > 10 else "")
+                    raise ConversionBackendError(
+                        f"PDF/A-1 forbids transparency and the only way to keep {len(rasterized)} "
+                        f"page(s) ({shown}) is to turn them into images; convert to 2b, "
+                        "which allows transparency and keeps the text."
+                    )
             if part == "3":
                 try:
                     _repair_output_embedded_files(output_path)

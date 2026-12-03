@@ -67,17 +67,32 @@ def test_cmyk_operator_with_srgb_intent(tmp_path, level):
     assert _convert(tmp_path, source, level).backend == "ghostscript"
 
 
-def test_transparency_is_flattened_for_1b(tmp_path):
-    def group(pdf):
-        pdf.pages[0].obj["/Group"] = Dictionary(S=Name.Transparency, CS=Name.DeviceRGB)
+def _transparency_group(pdf):
+    pdf.pages[0].obj["/Group"] = Dictionary(S=Name.Transparency, CS=Name.DeviceRGB)
 
+
+def test_page_that_would_become_an_image_is_refused_at_1b(tmp_path):
+    # Ghostscript 10.08 writes a page that uses transparency as one 720 dpi image.
     source = _page(
         tmp_path / "in.pdf",
         b"/G0 gs 1 0 0 rg 100 100 200 200 re f 0 0 1 rg 200 200 200 200 re f",
         Dictionary(ExtGState=Dictionary(G0=Dictionary(BM=Name.Multiply, ca=0.5))),
-        group,
+        _transparency_group,
     )
-    assert _convert(tmp_path, source, "1b").backend == "ghostscript"
+    with pytest.raises(ConversionBackendError, match="convert to 2b"):
+        Converter(level="1b", validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+    assert _convert(tmp_path, source, "2b").backend == "pikepdf"
+
+
+def test_transparency_group_without_transparent_drawing_converts_at_1b(tmp_path):
+    # Preflight flags the group; Ghostscript keeps the page as drawing commands
+    # (measured: a blend state in /ExtGState makes it an image even when unused).
+    source = _page(tmp_path / "in.pdf", b"1 0 0 rg 100 100 200 200 re f", build=_transparency_group)
+    result = _convert(tmp_path, source, "1b")
+    assert result.backend == "ghostscript"
+    with Pdf.open(result.output_path) as out:
+        assert b" re" in out.pages[0].obj.Contents.read_bytes()
 
 
 def _link(pdf: Pdf, **entries):
@@ -240,29 +255,6 @@ def test_validate_falls_back_from_noncompliant_fast_path(tmp_path):
     result = _convert(tmp_path, source, "1b", validate=True, fidelity="strict")
     assert (result.backend, result.fallback_used) == ("ghostscript", True)
     assert result.validation.compliant and result.fidelity.passed
-
-
-def test_strict_fidelity_refuses_rasterized_transparency(tmp_path):
-    # 1b flattening rasterizes the page; with Ghostscript 10.08 edge pixels move
-    # beyond the tolerance, with 10.02 they do not. Either way nothing that
-    # fails the fidelity check is published.
-    def group(pdf):
-        pdf.pages[0].obj["/Group"] = Dictionary(S=Name.Transparency, CS=Name.DeviceRGB)
-
-    source = _page(
-        tmp_path / "in.pdf",
-        b"/G0 gs 1 0 0 rg 100 100 200 200 re f 0 0 1 rg 200 200 200 200 re f",
-        Dictionary(ExtGState=Dictionary(G0=Dictionary(BM=Name.Multiply, ca=0.5))),
-        group,
-    )
-    output = tmp_path / "out.pdf"
-    try:
-        result = Converter(level="1b", validate=True, fidelity="strict").convert(source, output)
-    except ConversionError as exc:
-        assert "Visual fidelity check failed" in str(exc)
-        assert not output.exists()
-    else:
-        assert result.backend == "ghostscript" and result.fidelity.passed
 
 
 def test_timeout_kills_real_ghostscript(tmp_path, monkeypatch):
