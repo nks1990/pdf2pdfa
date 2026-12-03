@@ -2,6 +2,13 @@
 
 All notable changes are documented here. The project follows semantic versioning for public Python/CLI behavior.
 
+## Unreleased
+
+- **Fixed: three more inputs came out stamped PDF/A without validation although veraPDF rejected them.**
+  - An embedded Type1 font that lacks a glyph the page shows (pdfTeX subsets without `/space`; veraPDF 6.2.11.4.1-2) and a TrueType program that ends inside its `post` 2.0 table (veraPDF 6.3.4-1 / 6.2.11.4.1-1) are now refused (`broken_font_program`). Neither backend repairs them: Ghostscript 10.08 copies the `post` table, and after a missing glyph it drops the rest of the string (measured: on one 46-page paper the words fell from 13600 to 7928 while veraPDF passed the output). Type1 codes whose name comes from a WinAnsi/MacRoman base encoding are not checked yet.
+  - An image `/Alternates` array (veraPDF 6.2.4-1 / 6.2.8-1) is dropped; the base image is the one displayed.
+  - XMP attached to an object other than the catalog (an Illustrator image's `xmpMM:History`, veraPDF 6.6.2.3.1-1/-2) is dropped by the fast path; the document XMP is kept.
+
 ## 4.0.1
 
 - **Fixed: pages could come out blank in a file stamped PDF/A.** When Ghostscript met an error inside a page (`/invalidfont` on a cairo TrueType font) it dropped what it could not process, exited 0, and veraPDF still passed the output. Measured on RFC 9110 and RFC 9000: every page lost over 95% of its ink when rendered. Ghostscript now stops at the first such error (`-dPDFSTOPONERROR`) and the conversion is refused. On 25 ordinary documents this refuses 3 that were converted before: the two RFCs, and one form (USCIS I-9) whose pages showed no visible change.
