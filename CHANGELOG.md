@@ -2,7 +2,7 @@
 
 All notable changes are documented here. The project follows semantic versioning for public Python/CLI behavior.
 
-## Unreleased
+## 4.0.1
 
 Measured on 30 real PDFs (pdf.js test corpus), converting without validation and checking every output with veraPDF: 7 of 30 were stamped PDF/A although non-compliant; 1 of 30 after these changes.
 
