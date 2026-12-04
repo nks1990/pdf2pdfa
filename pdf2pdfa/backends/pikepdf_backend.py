@@ -522,15 +522,19 @@ def _write_cid_sets(pdf: Pdf) -> None:
 
 
 def _repair_cid_font_type(pdf: Pdf) -> None:
-    """Add the required /Type /Font to CIDFonts (PDF 32000 9.7.4).
+    """Add the required /Type /Font to CIDFonts (PDF 32000 9.7.4), and to a CIDFontType2 its default
+    /CIDToGIDMap /Identity (Table 117), which 19005-1 6.3.3.2 and 19005-2 6.2.11.3.2 require written.
 
-    Without it Ghostscript 10.08 does not load the CIDFont and drops or substitutes the text (measured).
+    Without /Type Ghostscript 10.08 does not load the CIDFont and drops or substitutes the text (measured).
     """
     for obj in pdf.objects:
         if isinstance(obj, Dictionary) and obj.get("/Subtype") == Name.Type0:
             for descendant in obj.get("/DescendantFonts") or []:
                 if isinstance(descendant, Dictionary) and "/Type" not in descendant:
                     descendant.Type = Name.Font
+                if isinstance(descendant, Dictionary) and descendant.get("/Subtype") == Name.CIDFontType2 \
+                        and "/CIDToGIDMap" not in descendant:
+                    descendant.CIDToGIDMap = Name.Identity
 
 
 def _drop_bom_only_info(pdf: Pdf) -> None:

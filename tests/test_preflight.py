@@ -74,7 +74,6 @@ def test_names_pdfa_forbids_need_a_full_rewrite(tmp_path, name, levels):
         ("1b", {}, 0),
         ("2b", {"base_font": "/ABCDEF+ArialMT"}, 0),
         ("2b", {"widths": False}, 1),  # /DW 1000 against the program widths
-        ("2b", {"cid_to_gid": False}, 1),
         ("2b", {"cids": [0, 43]}, 1),  # CID 0 is .notdef
         ("2b", {"cids": [43, 60000]}, 1),  # past the last glyph
     ],
@@ -96,6 +95,14 @@ def test_1b_subset_is_kept_only_when_its_cidset_follows_from_the_program(tmp_pat
             descendant.CIDToGIDMap = pdf.make_stream(b"".join(gid.to_bytes(2, "big") for gid in range(4000)))
             pdf.save(source)
     assert analyze_pdf(source, "1b").features["font_defects"] == defects
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cidfonttype2_without_cidtogidmap_is_read_through_the_identity_default(tmp_path, level):
+    # Spec change: an absent /CIDToGIDMap was a defect; PDF 32000 Table 117 makes it /Identity.
+    report = analyze_pdf(arial_type0_pdf(tmp_path / "in.pdf", base_font="/ABCDEF+ArialMT", cid_to_gid=False), level)
+    assert report.features["font_defects"] == 0
 
 
 @pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")

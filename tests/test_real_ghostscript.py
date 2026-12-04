@@ -318,6 +318,17 @@ def test_identity_mapped_subset_gets_a_cidset_of_every_glyph_on_the_fast_path_at
 
 
 @pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cidfonttype2_without_cidtogidmap_keeps_the_fast_path_with_the_default_written(tmp_path, level):
+    # pdf.js issue11549_reduced: Ghostscript 10.08 renders such a font blank and its output failed strict (124.1).
+    source = arial_type0_pdf(tmp_path / "in.pdf", base_font="/ABCDEF+ArialMT", cid_to_gid=False)
+    assert _convert(tmp_path, source, level, validate=False).backend == "pikepdf"
+    with Pdf.open(tmp_path / f"out-{level}.pdf") as pdf:
+        (font,) = pdf.pages[0].Resources.Font.values()
+        assert font.DescendantFonts[0].CIDToGIDMap == Name.Identity
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
 @pytest.mark.parametrize(("level", "base_font", "backend"), [("1b", "/ABCDEF+ArialMT", "ghostscript"), ("2b", "/ArialMT", "pikepdf")])
 def test_truetype_tables_declared_one_byte_long_keep_the_font_embedded(tmp_path, level, base_font, backend):
     # pdf.js issue10402: 'head', 'hhea' and 'maxp' each one byte longer than their format.
