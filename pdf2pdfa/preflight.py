@@ -180,8 +180,8 @@ def _forbidden_actions(action: Any, found: set[str]) -> None:
         if isinstance(current, pikepdf.Array):
             pending.extend(current)
             continue
-        if not isinstance(current, pikepdf.Dictionary):
-            continue  # e.g. an /OpenAction destination array element
+        if not isinstance(current, pikepdf.Dictionary) or "/S" not in current:
+            continue  # e.g. an /OpenAction destination array element, page dictionary included
         if current.objgen != (0, 0):
             if current.objgen in seen:
                 continue

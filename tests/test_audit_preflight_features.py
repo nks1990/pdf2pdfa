@@ -94,6 +94,18 @@ def test_permitted_actions_are_not_reported(tmp_path, action):
     assert "forbidden_actions" not in _codes(pdf, tmp_path / "in.pdf")
 
 
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_open_action_destination_is_not_an_action(tmp_path, level):
+    # pdf.js quadpoints.pdf: [page /XYZ null null 0] was read as an action of type "None".
+    pdf = _blank()
+    pdf.Root["/OpenAction"] = Array([pdf.pages[0].obj, Name.XYZ, None, None, 0])
+    path = tmp_path / "in.pdf"
+    pdf.save(path)
+    report = analyze_pdf(path, level)
+    assert "forbidden_actions" not in {issue.code for issue in report.issues}
+    assert _requires_full_rewrite(report) is False
+
+
 def test_page_additional_actions_forbidden_only_from_pdfa2(tmp_path):
     pdf = _blank()
     pdf.pages[0].obj["/AA"] = Dictionary(
