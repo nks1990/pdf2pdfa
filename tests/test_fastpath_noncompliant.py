@@ -254,6 +254,38 @@ def test_unembedded_winansi_font_showing_printable_codes_is_not_refused(tmp_path
     assert "undefined_codes" not in _codes(_helvetica_pdf(tmp_path / "in.pdf", b"DE"), "2b")
 
 
+def _utf16_cid_pdf(path: Path, text: str) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    descendant = Dictionary(
+        Type=Name.Font, Subtype=Name.CIDFontType2, BaseFont=Name("/PMingLiU"),
+        CIDSystemInfo=Dictionary(Registry=b"Adobe", Ordering=b"CNS1", Supplement=4),
+        FontDescriptor=Dictionary(Type=Name.FontDescriptor, FontName=Name("/PMingLiU"), Flags=4,
+                                  FontBBox=[0, -200, 1000, 800], ItalicAngle=0, Ascent=800, Descent=-200,
+                                  CapHeight=700, StemV=80),
+    )
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type0, BaseFont=Name("/PMingLiU"),
+                      Encoding=Name("/UniCNS-UTF16-H"), DescendantFonts=[descendant])
+    pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F0=pdf.make_indirect(font)))
+    hexed = text.encode("utf-16-be").hex().encode()
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td <" + hexed + b"> Tj ET")
+    pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_unembedded_utf16_font_showing_private_use_code_points_is_refused(tmp_path, level):
+    # pdf.js issue19182 shows U+E687 in unembedded PMingLiU: Ghostscript renders nothing and embeds a glyph.
+    source = _utf16_cid_pdf(tmp_path / "in.pdf", "胡")
+    with pytest.raises(ConversionError, match="private-use.*PMingLiU"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_unembedded_utf16_font_showing_assigned_code_points_is_not_refused(tmp_path):
+    assert "private_use_codes" not in _codes(_utf16_cid_pdf(tmp_path / "in.pdf", "胡駿"), "2b")
+
+
 def _devicen_pdf(path: Path, names: list[str], colorants: bool) -> Path:
     pdf = Pdf.new()
     pdf.add_blank_page()

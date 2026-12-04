@@ -809,6 +809,7 @@ def analyze_pdf(
         space_repairs = None
         undefined_code_fonts: set[str] = set()
         identity_cid_fonts: set[str] = set()
+        private_use_fonts: set[str] = set()
         for font, codes in state["used_fonts"].values():
             descriptor = font.get("/FontDescriptor")
             if (_name(font.get("/Subtype")) in ("/Type1", "/TrueType") and _name(font.get("/Encoding")) == "/WinAnsiEncoding"
@@ -822,6 +823,12 @@ def analyze_pdf(
                     if (isinstance(info, pikepdf.Dictionary) and str(info.get("/Ordering", "")) == "Identity"
                             and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))):
                         identity_cid_fonts.add(_name(font.get("/BaseFont"))[1:])
+                    # Under a UCS-2/UTF-16 CMap a 2-byte code is a UTF-16 unit: U+E000..U+F8FF is private use,
+                    # whose glyph only the font it was agreed with defines (Unicode 3.13).
+                    if (any(form in _name(font.get("/Encoding")) for form in ("-UCS2-", "-UTF16-"))
+                            and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))
+                            and any(0xE000 <= code <= 0xF8FF for code in codes)):
+                        private_use_fonts.add(_name(font.get("/BaseFont"))[1:])
                 if _type0_defect(font, codes, state["level"]):
                     state["font_defects"] += 1
                 if _cmap_maps_outside_codespace(font.get("/Encoding")):
@@ -1042,6 +1049,16 @@ def analyze_pdf(
             Severity.ERROR,
             repairable=False,
             fonts=sorted(identity_cid_fonts),
+        )
+    if private_use_fonts:
+        # pdf.js issue19182: Ghostscript 10.08 renders U+E687 in PMingLiU as nothing and embeds a glyph for it.
+        report.add(
+            "private_use_codes",
+            "Unembedded font(s) show Unicode private-use code points, whose glyphs only the original font "
+            f"defines, so any glyph embedded for them would be a guess: {', '.join(sorted(private_use_fonts))}.",
+            Severity.ERROR,
+            repairable=False,
+            fonts=sorted(private_use_fonts),
         )
     if state["fonts_unembedded"]:
         report.add(
