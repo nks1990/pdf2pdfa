@@ -10,17 +10,18 @@ from __future__ import annotations
 from collections import Counter
 import io
 import re
+import struct
 from pathlib import Path
 from typing import Any, Iterable
 
 from fontTools.encodings.StandardEncoding import StandardEncoding
 from fontTools.misc import psLib
-from fontTools.ttLib import TTLibError
+from fontTools.ttLib import TTFont, TTLibError
 from fontTools.ttLib.sfnt import SFNTReader
 import pikepdf
 from pikepdf import Pdf
 
-from .fonts import type1_program_with_space
+from .fonts import cid_widths, type1_program_with_space
 from .model import PreflightReport, Severity
 from .profiles import get_policy
 from .security import open_pdf, validate_input_file
@@ -134,9 +135,15 @@ def _scan_content(owner: Any, state: dict[str, Any], resources: Any) -> None:
             strings = operands[0] if op == "TJ" else operands[-1:]
             key = font.objgen if font.is_indirect else font.unparse()
             codes = state["used_fonts"].setdefault(key, (font, set()))[1]
+            two_byte = _name(font.get("/Subtype")) == "/Type0"  # read as Identity-H: a code is a CID
             for item in strings:
                 if isinstance(item, pikepdf.String):
-                    codes.update(bytes(item))
+                    data = bytes(item)
+                    if two_byte:  # -1 marks an odd trailing byte
+                        codes.update(int.from_bytes(data[i:i + 2], "big") if i + 1 < len(data) else -1
+                                     for i in range(0, len(data), 2))
+                    else:
+                        codes.update(data)
         elif op == "INLINE IMAGE":
             image = operands[0].obj
             # pikepdf 10.3 expands the abbreviated key /I to /Indexed.
@@ -286,13 +293,27 @@ def _simple_font_defect(font: Any, level: str) -> bool:
         return True
     if subtype == "/TrueType":
         encoding = font.get("/Encoding")
-        if int(descriptor.get("/Flags", 0)) & 4:  # symbolic
-            return encoding is not None
-        if isinstance(encoding, pikepdf.Dictionary):
+        symbolic = bool(int(descriptor.get("/Flags", 0)) & 4)
+        if symbolic and encoding is not None:
+            return True
+        if not symbolic and isinstance(encoding, pikepdf.Dictionary):
             # PDF/A-2 allows some /Differences, but only against the font's
             # cmap, which this dictionary check does not read.
-            return "/Differences" in encoding or _name(encoding.get("/BaseEncoding")) not in _TRUETYPE_ENCODINGS
-        return _name(encoding) not in _TRUETYPE_ENCODINGS
+            if "/Differences" in encoding or _name(encoding.get("/BaseEncoding")) not in _TRUETYPE_ENCODINGS:
+                return True
+        elif not symbolic and _name(encoding) not in _TRUETYPE_ENCODINGS:
+            return True
+        if "/FontFile2" in descriptor:
+            # The cmap subtables veraPDF 1.26 counts (19005-1 6.3.7-3, 19005-2 6.2.11.6-1/-4).
+            try:
+                program = TTFont(io.BytesIO(descriptor.FontFile2.read_bytes()), lazy=True)
+                tables = program["cmap"].tables if "cmap" in program else []
+            except (TTLibError, AssertionError, struct.error):
+                return False  # not an sfnt: a broken program is only visible to a validator
+            count, has_30 = len(tables), any((t.platformID, t.platEncID) == (3, 0) for t in tables)
+            if not symbolic:
+                return level != "1b" and count <= (1 if has_30 else 0)
+            return count != 1 and (level == "1b" or not has_30)
     return False
 
 
@@ -385,6 +406,50 @@ def _truncated_post_table(font: Any) -> bool:
         return False
     glyphs = int.from_bytes(data[maxp.offset + 4:maxp.offset + 6], "big")
     return post.offset + 34 + 2 * glyphs > len(data)  # 32-byte header, numGlyphs, one index per glyph
+
+
+def _type0_defect(font: Any, cids: set[int], level: str) -> str | None:
+    """Why the fast path cannot keep Type0 *font* that shows *cids* as it is, or None.
+
+    It keeps only an embedded Identity-H font that passes what veraPDF 1.26 checks
+    (19005-2 6.2.11, 19005-1 6.3): /Type /Font, a /CIDToGIDMap for CIDFontType2, a
+    program it reads, a glyph other than .notdef for every CID shown, program and
+    dictionary widths within 1 unit, and at 1b no subset and no /W array over 8191 elements.
+    """
+    descendants = font.get("/DescendantFonts")
+    if _name(font.get("/Encoding")) != "/Identity-H" or not isinstance(descendants, pikepdf.Array) or len(descendants) != 1:
+        return "a CMap other than /Identity-H"
+    descendant = descendants[0]
+    if _name(font.get("/Type")) != "/Font" or _name(descendant.get("/Type")) != "/Font":
+        return "no /Type /Font"
+    if _name(descendant.get("/Subtype")) == "/CIDFontType2" and "/CIDToGIDMap" not in descendant:
+        return "no /CIDToGIDMap"
+    names = (descendant.get("/BaseFont"), (descendant.get("/FontDescriptor") or {}).get("/FontName"))
+    if level == "1b" and any(isinstance(n, pikepdf.Name) and re.match(rb"/[A-Z]{6}\+", n.unparse()) for n in names):
+        return "a subset, whose /CIDSet (19005-1 6.3.5) the fast path does not compute"
+    try:
+        program = cid_widths(descendant, cids)
+    except ValueError as exc:
+        return str(exc)
+    if cids - program.keys():
+        return "a CID shown without a glyph"
+    entries, widths, i = list(descendant.get("/W") or []), {}, 0
+    if level == "1b" and any(isinstance(e, pikepdf.Array) and len(e) > 8191 for e in [descendant.get("/W"), *entries]):
+        return "a /W array over 8191 elements"
+    try:  # c [w1 w2 ...] or c_first c_last w (PDF 1.7, 9.7.4.3)
+        while i < len(entries):
+            if isinstance(entries[i + 1], pikepdf.Array):
+                widths.update((int(entries[i]) + k, float(w)) for k, w in enumerate(entries[i + 1]))
+                i += 2
+            else:
+                widths.update((cid, float(entries[i + 2])) for cid in cids if int(entries[i]) <= cid <= int(entries[i + 1]))
+                i += 3
+    except (IndexError, TypeError, ValueError):
+        return "a malformed /W"
+    default = float(descendant.get("/DW", 1000))
+    if any(abs(width - widths.get(cid, default)) > 1 for cid, width in program.items()):
+        return "program widths that differ from /W"
+    return None
 
 
 def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> None:
@@ -514,6 +579,35 @@ def _scan_form(form: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> 
     seen.add(form.objgen)
     _scan_resources(form.get("/Resources"), state, seen)
     _scan_content(form, state, form.get("/Resources"))
+
+
+def _invalid_names(pdf: Pdf, level: str) -> int:
+    """Names over 127 bytes (19005-1 6.1.12, 19005-2 6.1.13) and, from 2b, names that are
+    not UTF-8 (19005-2 6.1.8). The fast path copies them; Ghostscript rewrites the file.
+    """
+    count = 0
+
+    def visit(obj: Any, top: bool = False) -> None:
+        nonlocal count
+        if isinstance(obj, pikepdf.Name):
+            raw = re.sub(rb"#([0-9A-Fa-f]{2})", lambda m: bytes.fromhex(m[1].decode()), obj.unparse())[1:]
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                count += level[0] != "1"
+            count += len(raw) > 127
+        elif isinstance(obj, (pikepdf.Dictionary, pikepdf.Array)) and (top or not obj.is_indirect):
+            if isinstance(obj, pikepdf.Dictionary):
+                try:
+                    count += sum(len(key.encode()) > 128 for key in obj.keys())
+                except UnicodeDecodeError:  # a key that is not UTF-8
+                    count += 1
+            for value in obj.values() if isinstance(obj, pikepdf.Dictionary) else obj:
+                visit(value)
+
+    for obj in pdf.objects:
+        visit(obj.stream_dict if isinstance(obj, pikepdf.Stream) else obj, True)
+    return count
 
 
 def analyze_pdf(
@@ -658,6 +752,8 @@ def analyze_pdf(
         programs: dict[tuple[int, int], Any] = {}
         space_repairs = None
         for font, codes in state["used_fonts"].values():
+            if _name(font.get("/Subtype")) == "/Type0" and _type0_defect(font, codes, state["level"]):
+                state["font_defects"] += 1
             missing = _type1_missing_glyphs(font, codes, programs)
             if missing == {32: "space"}:
                 space_repairs = _type1_space_repairs(pdf) if space_repairs is None else space_repairs
@@ -668,6 +764,7 @@ def analyze_pdf(
             if _truncated_post_table(font):
                 broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} has a truncated 'post' table")
 
+        invalid_names = _invalid_names(pdf, policy.level)
         existing_claim: dict[str, str] = {}
         try:
             with pdf.open_metadata() as metadata:
@@ -838,10 +935,18 @@ def analyze_pdf(
     if state["font_defects"]:
         report.add(
             "font_dictionary",
-            f"Found {state['font_defects']} embedded font(s) whose dictionary PDF/A rejects; they need a full rewrite.",
+            f"Found {state['font_defects']} font(s) whose dictionary or program the fast path cannot keep; they need a full rewrite.",
             Severity.WARNING,
             repairable=True,
             count=state["font_defects"],
+        )
+    if invalid_names:
+        report.add(
+            "invalid_names",
+            f"Found {invalid_names} name(s) over 127 bytes or, from PDF/A-2, not UTF-8; they need a full rewrite.",
+            Severity.WARNING,
+            repairable=True,
+            count=invalid_names,
         )
     if broken_font_programs:
         report.add(

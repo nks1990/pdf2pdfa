@@ -482,6 +482,13 @@ def _remove_embedded_files(pdf: Pdf) -> None:
             del obj["/AF"]
 
 
+def _remove_cid_sets(pdf: Pdf) -> None:
+    """19005-2 6.2.11.4.2: a /CIDSet is optional, and one that is kept must list every CID of the program."""
+    for obj in pdf.objects:
+        if isinstance(obj, Dictionary) and obj.get("/Type") == Name.FontDescriptor and "/CIDSet" in obj:
+            del obj["/CIDSet"]
+
+
 def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     """Object-level repairs both backends need; Ghostscript copies these objects through."""
     if level[0] != "3":
@@ -495,6 +502,7 @@ def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     if level[0] != "1":
         _repair_optional_content(pdf)
         _repair_separations(pdf)
+        _remove_cid_sets(pdf)
     if level[0] == "3":
         _repair_embedded_files(pdf)
 

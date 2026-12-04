@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import pikepdf
+import pytest
 from pikepdf import Dictionary, Name
 
+from pdf2pdfa.orchestrator import _requires_full_rewrite
 from pdf2pdfa.preflight import analyze_pdf
 from pdf2pdfa.profiles import get_policy
+
+from tests.fixtures import ARIAL, arial_type0_pdf
 
 
 def test_profile_differences():
@@ -40,3 +44,43 @@ def test_pdfa1_transparency_is_error(tmp_path):
     report_2b = analyze_pdf(path, "2b")
     assert any(issue.code == "transparency" for issue in report_1b.errors)
     assert not any(issue.code == "transparency" for issue in report_2b.errors)
+
+
+@pytest.mark.parametrize(
+    ("name", "levels"),
+    [
+        (Name("/" + "a" * 127), set()),
+        (Name("/" + "a" * 128), {"1b", "2b"}),  # 19005-1 6.1.12, 19005-2 6.1.13
+        (pikepdf.Object.parse(b"/A#BB"), {"2b"}),  # 19005-2 6.1.8: not UTF-8
+    ],
+)
+def test_names_pdfa_forbids_need_a_full_rewrite(tmp_path, name, levels):
+    path = tmp_path / "in.pdf"
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page()
+    pdf.pages[0].obj["/PieceInfo"] = Dictionary(X=name)
+    pdf.save(path)
+    for level in ("1b", "2b"):
+        report = analyze_pdf(path, level)
+        assert ("invalid_names" in [issue.code for issue in report.issues]) == (level in levels)
+        assert _requires_full_rewrite(report) == (level in levels)
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize(
+    ("level", "kwargs", "defects"),
+    [
+        ("2b", {}, 0),
+        ("1b", {}, 0),
+        ("2b", {"base_font": "/ABCDEF+ArialMT"}, 0),
+        ("1b", {"base_font": "/ABCDEF+ArialMT"}, 1),  # 19005-1 6.3.5: a subset needs a CIDSet
+        ("2b", {"widths": False}, 1),  # /DW 1000 against the program widths
+        ("2b", {"cid_to_gid": False}, 1),
+        ("2b", {"cids": [0, 43]}, 1),  # CID 0 is .notdef
+        ("2b", {"cids": [43, 60000]}, 1),  # past the last glyph
+    ],
+)
+def test_type0_font_the_fast_path_cannot_keep_is_a_font_defect(tmp_path, level, kwargs, defects):
+    report = analyze_pdf(arial_type0_pdf(tmp_path / "in.pdf", **kwargs), level)
+    assert report.features["type0_fonts"] == 1
+    assert report.features["font_defects"] == defects
