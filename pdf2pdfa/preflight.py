@@ -516,6 +516,35 @@ def _scan_form(form: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> 
     _scan_content(form, state, form.get("/Resources"))
 
 
+def _invalid_names(pdf: Pdf, level: str) -> int:
+    """Names over 127 bytes (19005-1 6.1.12, 19005-2 6.1.13) and, from 2b, names that are
+    not UTF-8 (19005-2 6.1.8). The fast path copies them; Ghostscript rewrites the file.
+    """
+    count = 0
+
+    def visit(obj: Any, top: bool = False) -> None:
+        nonlocal count
+        if isinstance(obj, pikepdf.Name):
+            raw = re.sub(rb"#([0-9A-Fa-f]{2})", lambda m: bytes.fromhex(m[1].decode()), obj.unparse())[1:]
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                count += level[0] != "1"
+            count += len(raw) > 127
+        elif isinstance(obj, (pikepdf.Dictionary, pikepdf.Array)) and (top or not obj.is_indirect):
+            if isinstance(obj, pikepdf.Dictionary):
+                try:
+                    count += sum(len(key.encode()) > 128 for key in obj.keys())
+                except UnicodeDecodeError:  # a key that is not UTF-8
+                    count += 1
+            for value in obj.values() if isinstance(obj, pikepdf.Dictionary) else obj:
+                visit(value)
+
+    for obj in pdf.objects:
+        visit(obj.stream_dict if isinstance(obj, pikepdf.Stream) else obj, True)
+    return count
+
+
 def analyze_pdf(
     path: str | Path,
     level: str = "1b",
@@ -668,6 +697,7 @@ def analyze_pdf(
             if _truncated_post_table(font):
                 broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} has a truncated 'post' table")
 
+        invalid_names = _invalid_names(pdf, policy.level)
         existing_claim: dict[str, str] = {}
         try:
             with pdf.open_metadata() as metadata:
@@ -842,6 +872,14 @@ def analyze_pdf(
             Severity.WARNING,
             repairable=True,
             count=state["font_defects"],
+        )
+    if invalid_names:
+        report.add(
+            "invalid_names",
+            f"Found {invalid_names} name(s) over 127 bytes or, from PDF/A-2, not UTF-8; they need a full rewrite.",
+            Severity.WARNING,
+            repairable=True,
+            count=invalid_names,
         )
     if broken_font_programs:
         report.add(

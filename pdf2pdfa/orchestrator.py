@@ -91,6 +91,7 @@ def _requires_full_rewrite(report: PreflightReport) -> bool:
         "forbidden_actions",
         "transparency",
         "digital_signature",
+        "invalid_names",
     }
     if any(issue.code in repair_codes for issue in report.issues):
         return True
