@@ -8,9 +8,12 @@ by a full rewrite backend instead of rewriting their dictionaries in place.
 from __future__ import annotations
 
 import logging
+import re
 from io import BytesIO
 from pathlib import Path
 
+from fontTools.misc import eexec, psLib
+from fontTools.misc.psCharStrings import T1CharString
 from fontTools.ttLib import TTFont, TTLibError
 from pikepdf import Array, Dictionary, Name, Pdf, Stream
 
@@ -56,6 +59,62 @@ def _is_embedded(font) -> bool:
     return bool(
         descriptor and any(key in descriptor for key in ("/FontFile", "/FontFile2", "/FontFile3"))
     )
+
+
+_CHARSTRINGS = re.compile(rb"/CharStrings\s+(\d+)(\s+dict\s+dup\s+begin\s*)")
+_GLYPH_ENTRY = re.compile(rb"/[^\s/]+\s+(\d+)\s+(\S+) ")  # /name length RD <binary>
+
+
+def _suck_type1(program: bytes) -> dict:
+    try:
+        return psLib.suckfont(program)
+    except psLib.PSError as exc:
+        raise ValueError(f"unparsable Type1 program: {exc}") from exc
+
+
+def type1_program_with_space(font) -> bytes:
+    """The /FontFile of a Type1 font dict with an empty /space glyph added.
+
+    The glyph is ``0 w hsbw endchar``, w the /Widths entry for code 32
+    (Adobe Type 1 Font Format 6.4: eexec key 55665, charstring key 4330, lenIV).
+    The caller sets /Length2 from the returned length. Raises ValueError for any
+    program outside the layout this edit understands: binary eexec, a 1/1000
+    FontMatrix, an integer width, one /CharStrings dict.
+    """
+    stream = font.FontDescriptor.FontFile
+    first, widths = int(font.get("/FirstChar", 256)), font.get("/Widths") or []
+    if not first <= 32 < first + len(widths) or "/Length1" not in stream or "/Length2" not in stream:
+        raise ValueError("no /Widths entry for code 32 or no /Length1 /Length2")
+    width = float(widths[32 - first])
+    program, length1, length2 = stream.read_bytes(), int(stream.Length1), int(stream.Length2)
+    clear, encrypted = program[:length1], program[length1:length1 + length2]
+    parsed = _suck_type1(program)
+    if (
+        not width.is_integer()
+        or not re.search(rb"eexec\s*$", clear)
+        or re.fullmatch(rb"[0-9A-Fa-f]{4}", encrypted[:4])  # hex eexec (Type 1 spec 7.2)
+        or [float(v) for v in parsed.get("FontMatrix", [])] != [0.001, 0, 0, 0.001, 0, 0]
+    ):
+        raise ValueError("Type1 program layout not supported for adding /space")
+    plain, _ = eexec.decrypt(encrypted, 55665)
+    dictionary = _CHARSTRINGS.search(plain)
+    entry = _GLYPH_ENTRY.match(plain, dictionary.end()) if dictionary else None
+    if entry is None:
+        raise ValueError("no /CharStrings entries found")
+    rd = entry.group(2)
+    nd = plain[entry.end() + int(entry.group(1)):].split(None, 1)[0]
+    charstring = T1CharString(program=[0, int(width), "hsbw", "endchar"])
+    charstring.compile()
+    len_iv = int(parsed.get("Private", {}).get("lenIV", 4))
+    code = eexec.encrypt(b"\0" * len_iv + charstring.bytecode, 4330)[0] if len_iv >= 0 else charstring.bytecode
+    plain = (
+        plain[:dictionary.start(1)] + b"%d" % (int(dictionary.group(1)) + 1) + dictionary.group(2)
+        + b"/space %d %s " % (len(code), rd) + code + b" " + nd + b"\n" + plain[dictionary.end():]
+    )
+    result = clear + eexec.encrypt(plain, 55665)[0] + program[length1 + length2:]
+    if set(_suck_type1(result)["CharStrings"]) != set(parsed["CharStrings"]) | {"space"}:
+        raise ValueError("adding /space did not yield exactly one new glyph")
+    return result
 
 
 def _extract_metrics(tt: TTFont) -> dict[str, object]:

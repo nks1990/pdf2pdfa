@@ -16,7 +16,7 @@ from pikepdf.models.metadata import decode_pdf_date
 from ..colorspace import normalize_resource_color_spaces
 from ..fonts import embed_missing_fonts
 from ..icc import DEFAULT_ICC_PROFILE, embed_icc_profile
-from ..preflight import _draws_nothing, _inherited, _iter_embedded_files, _optional_content_hides
+from ..preflight import _draws_nothing, _inherited, _iter_embedded_files, _optional_content_hides, _type1_space_repairs
 from .base import BackendResult, ConversionBackendError
 
 logger = logging.getLogger(__name__)
@@ -457,6 +457,21 @@ def _repair_separations(pdf: Pdf) -> None:
                     separation[1] = Name(f"{name} ({known.index(key) + 1})")
 
 
+def _repair_type1_space(pdf: Pdf) -> None:
+    """19005-2 6.2.11.4.1: add the /space a Type1 program lacks (veraPDF 6.2.11.4.1-2, pdfTeX subsets).
+
+    Preflight refuses every other missing glyph and every program this edit cannot handle.
+    """
+    for key, (program, fonts) in _type1_space_repairs(pdf).items():
+        stream = pdf.get_object(key)
+        stream.Length2 = int(stream.Length2) + len(program) - len(stream.read_bytes())
+        stream.write(program)
+        for descriptor in {font.FontDescriptor.objgen: font.FontDescriptor for font in fonts}.values():
+            # 19005-2 6.2.11.4.2: a /CharSet lists every glyph of the program.
+            if "/CharSet" in descriptor and "space" not in str(descriptor.CharSet).split("/"):
+                descriptor.CharSet = String(str(descriptor.CharSet) + "/space")
+
+
 def _remove_embedded_files(pdf: Pdf) -> None:
     """PDF/A-1 and -2 forbid attachments; preflight refuses the ones shown on a page."""
     names = pdf.Root.get("/Names")
@@ -474,6 +489,7 @@ def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     _repair_annotation_flags(pdf, level)
     _repair_appearances(pdf, level)
     _repair_resources(pdf, level)
+    _repair_type1_space(pdf)
     if level[0] == "1" and "/OCProperties" in pdf.Root and not _optional_content_hides(pdf):
         del pdf.Root["/OCProperties"]  # 19005-1 6.1.13; nothing was hidden, nothing changes
     if level[0] != "1":
