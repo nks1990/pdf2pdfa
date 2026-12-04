@@ -228,6 +228,21 @@ def test_fast_path_drops_image_alternates(tmp_path, level):
         assert "/Alternates" not in image and image.Width == 2
 
 
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_fast_path_drops_postscript_and_opi_from_forms(tmp_path, level):
+    # pdf.js issue9940: veraPDF 6.2.9-1 (2b) rejects the keys; the form content is what is drawn.
+    def build(pdf):
+        return pdf.make_stream(b"0 0 1 1 re f", Type=Name.XObject, Subtype=Name.Form, BBox=Array([0, 0, 1, 1]),
+                               PS=pdf.make_stream(b"0 0 moveto"), Subtype2=Name.PS,
+                               OPI=Dictionary({"/1.3": Dictionary(Type=Name.OPI, Version=1.3)}))
+
+    PikePDFBackend().convert(_image_pdf(tmp_path / "in.pdf", build), tmp_path / "out.pdf", level=level)
+    with Pdf.open(tmp_path / "out.pdf") as out:
+        form = out.pages[0].Resources.XObject.X0
+        assert not {"/PS", "/Subtype2", "/OPI"} & set(form.keys())
+        assert form.read_bytes() == b"0 0 1 1 re f"
+
+
 def test_fast_path_keeps_only_the_document_xmp(tmp_path):
     # doc30: an Illustrator image XMP (xmpMM:History, OriginalDocumentID) failed veraPDF 6.6.2.3.1-1/-2.
     def build(pdf):
