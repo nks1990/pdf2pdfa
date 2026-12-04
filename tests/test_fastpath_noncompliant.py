@@ -200,6 +200,37 @@ def test_cidfonttype0_with_a_cff_program_under_fontfile_is_not_refused(tmp_path)
     assert "broken_font_program" not in _codes(_cid_type0_pdf(tmp_path / "in.pdf", cff), "2b")
 
 
+def _embedded_cmap_pdf(path: Path, mappings: bytes) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    cmap = pdf.make_stream(b"begincmap 2 begincodespacerange <00> <7f> <e08080> <efbfbf> endcodespacerange "
+                           + mappings + b" endcmap")
+    cmap.update(Dictionary(Type=Name.CMap, CMapName=Name("/Test-H"), WMode=0,
+                           CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Japan1", Supplement=6)))
+    cid_font = Dictionary(Type=Name.Font, Subtype=Name.CIDFontType2, BaseFont=Name.TestFont,
+                          CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Japan1", Supplement=6))
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type0, BaseFont=Name.TestFont, Encoding=cmap,
+                      DescendantFonts=Array([pdf.make_indirect(cid_font)]))
+    pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F0=pdf.make_indirect(font)))
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td <e0e0> Tj ET")
+    pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cmap_mapping_a_code_outside_its_codespace_is_refused(tmp_path, level):
+    # pdf.js issue11768_reduced: <e0> lies in no 1-byte range; Ghostscript showed .notdef (6.3.6-1, 6.2.11.5-1).
+    source = _embedded_cmap_pdf(tmp_path / "in.pdf", b"1 begincidchar <e0> 151 endcidchar")
+    with pytest.raises(ConversionError, match="CMap that maps codes outside its codespace ranges"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_cmap_mapping_codes_inside_its_codespace_is_not_refused(tmp_path):
+    source = _embedded_cmap_pdf(tmp_path / "in.pdf", b"1 begincidchar <41> 34 endcidchar 1 begincidrange <e08080> <e080bf> 100 endcidrange")
+    assert "broken_font_program" not in _codes(source, "2b")
+
+
 def _helvetica_pdf(path: Path, text: bytes) -> Path:
     pdf = Pdf.new()
     pdf.add_blank_page()

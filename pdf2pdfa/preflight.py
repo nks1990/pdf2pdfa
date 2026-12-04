@@ -428,6 +428,37 @@ def _truncated_post_table(font: Any) -> bool:
     return post.offset + 34 + 2 * glyphs > len(data)  # 32-byte header, numGlyphs, one index per glyph
 
 
+def _cmap_maps_outside_codespace(cmap: Any) -> bool:
+    """True when an embedded CMap maps a code that none of its codespace ranges contains (PDF 32000 9.7.6.2).
+
+    Which glyph such a code shows is up to the reader. pdf.js issue11768_reduced maps <e0>
+    inside the 3-byte range <e08080> <efbfbf>; Ghostscript 10.08 then shows .notdef with a
+    width /W does not give (veraPDF 6.3.6-1, 6.2.11.5-1) and the fast path a .notdef (6.2.11.8-1).
+    """
+    if not isinstance(cmap, pikepdf.Stream):
+        return False
+    try:
+        data = cmap.read_bytes()
+    except pikepdf.PdfError:
+        return False  # undecodable: not this measured defect
+
+    def codes(operator: bytes) -> list[bytes]:
+        found = []
+        for chunk in re.findall(rb"begin" + operator + rb"(.*?)end" + operator, data, re.S):
+            found += [bytes.fromhex(h.decode()) for h in (re.sub(rb"\s", b"", h) for h in re.findall(rb"<([0-9A-Fa-f\s]*)>", chunk))
+                      if len(h) % 2 == 0]
+        return found
+
+    spaces = codes(b"codespacerange")
+    if not spaces:
+        return False  # ranges inherited through usecmap are not read
+    ranges = list(zip(spaces[0::2], spaces[1::2]))
+    return any(
+        not any(len(low) == len(code) and all(a <= c <= b for a, c, b in zip(low, code, high)) for low, high in ranges)
+        for code in codes(b"cidchar") + codes(b"cidrange") + codes(b"notdefrange")
+    )
+
+
 def _type0_defect(font: Any, cids: set[int], level: str) -> str | None:
     """Why the fast path cannot keep Type0 *font* that shows *cids* as it is, or None.
 
@@ -784,6 +815,8 @@ def analyze_pdf(
             if _name(font.get("/Subtype")) == "/Type0":
                 if _type0_defect(font, codes, state["level"]):
                     state["font_defects"] += 1
+                if _cmap_maps_outside_codespace(font.get("/Encoding")):
+                    broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} has a CMap that maps codes outside its codespace ranges")
                 # PDF 32000 Table 126: a CIDFontType0 program is CFF. Given a Type 1 program, Ghostscript
                 # 10.08 writes a substitute font and the text is lost (measured); a CFF program under
                 # the /FontFile key it reads correctly (measured), so the bytes decide, not the key.
