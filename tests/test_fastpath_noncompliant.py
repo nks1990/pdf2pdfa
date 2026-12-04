@@ -231,12 +231,13 @@ def test_cmap_mapping_codes_inside_its_codespace_is_not_refused(tmp_path):
     assert "broken_font_program" not in _codes(source, "2b")
 
 
-def _helvetica_pdf(path: Path, text: bytes) -> Path:
+def _helvetica_pdf(path: Path, *texts: bytes) -> Path:
     pdf = Pdf.new()
     pdf.add_blank_page()
     font = Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica, Encoding=Name.WinAnsiEncoding)
     pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F0=pdf.make_indirect(font)))
-    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td <" + text.hex().encode() + b"> Tj ET")
+    shows = b"".join(b"<" + text.hex().encode() + b"> Tj " for text in texts)
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td " + shows + b"ET")
     pdf.save(path)
     return path
 
@@ -252,6 +253,16 @@ def test_unembedded_winansi_font_showing_codes_below_32_is_refused(tmp_path, lev
 
 def test_unembedded_winansi_font_showing_printable_codes_is_not_refused(tmp_path):
     assert "undefined_codes" not in _codes(_helvetica_pdf(tmp_path / "in.pdf", b"DE"), "2b")
+
+
+def test_codes_below_32_in_strings_of_their_own_go_to_ghostscript_at_part_2(tmp_path):
+    # pdf.js standard_fonts shows each code 0..31 alone: Ghostscript draws nothing there and keeps the text at
+    # 2b, but fails 6.3.5-2 at 1b (measured).
+    source = _helvetica_pdf(tmp_path / "in.pdf", b"\x00\x01", b"DE")
+    report = analyze_pdf(source, "2b")
+    assert "undefined_codes" not in [issue.code for issue in report.issues]
+    assert report.features["font_defects"] == 1
+    assert "undefined_codes" in _codes(source, "1b")
 
 
 @pytest.mark.parametrize("level", ["1b", "2b"])
