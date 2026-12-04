@@ -230,6 +230,17 @@ def test_embedded_files_are_left_out_below_3b(tmp_path, level, backend, caplog):
         assert "a.txt" in pdf.attachments  # the input is untouched
 
 
+def test_info_strings_that_are_a_bare_bom_survive_ghostscript_at_1b(tmp_path):
+    # pdf.js vertical.pdf: /Title <FEFF>; veraPDF read it as "þÿ" against Ghostscript's empty dc:title.
+    def empty_info(pdf):
+        for key in ("/Title", "/Author", "/Subject", "/Keywords"):
+            pdf.docinfo[key] = String(b"\xfe\xff")
+
+    source = _page(tmp_path / "in.pdf", b"0.5 g 100 100 200 200 re f", build=empty_info)
+    GhostscriptBackend().convert(source, tmp_path / "out.pdf", level="1b")
+    _assert_compliant(tmp_path / "out.pdf", "1b")
+
+
 @pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
 def test_type0_cid_font(tmp_path):
     # No /W: /DW 1000 disagrees with the program widths, which the fast path cannot keep.

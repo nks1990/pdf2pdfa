@@ -509,8 +509,22 @@ def _repair_cid_font_type(pdf: Pdf) -> None:
                     descendant.Type = Name.Font
 
 
+def _drop_bom_only_info(pdf: Pdf) -> None:
+    """Delete Info text entries that are a bare UTF-16 BOM, i.e. empty strings.
+
+    Ghostscript 10.08 copies them and writes an empty XMP property; veraPDF 1.26
+    reads the bare BOM as PDFDocEncoding "þÿ" and fails 19005-1 6.7.3 (measured).
+    """
+    info = pdf.trailer.get("/Info")
+    if isinstance(info, Dictionary):
+        for key in list(info.keys()):
+            if isinstance(info[key], pikepdf.String) and bytes(info[key]) == b"\xfe\xff":
+                del info[key]
+
+
 def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     """Object-level repairs both backends need; Ghostscript copies these objects through."""
+    _drop_bom_only_info(pdf)
     _repair_cid_font_type(pdf)
     if level[0] != "3":
         _remove_embedded_files(pdf)
