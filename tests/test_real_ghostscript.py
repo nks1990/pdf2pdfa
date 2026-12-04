@@ -437,5 +437,5 @@ def test_ghostscript_keeps_page_orientation_and_lossless_images(tmp_path):
     GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
     with Pdf.open(tmp_path / "out.pdf") as pdf:
         rotation = pdf.pages[0].get("/Rotate", 0)
-        (image,) = pdf.pages[0].get_images().values()
+        (image,) = pdf.pages[0].Resources.XObject.values()  # get_images needs a newer pikepdf than the oldest supported
         assert (rotation, image.Filter) == (0, Name.FlateDecode)
