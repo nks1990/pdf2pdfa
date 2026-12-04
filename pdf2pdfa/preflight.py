@@ -774,7 +774,13 @@ def analyze_pdf(
         broken_font_programs: set[str] = set()
         programs: dict[tuple[int, int], Any] = {}
         space_repairs = None
+        undefined_code_fonts: set[str] = set()
         for font, codes in state["used_fonts"].values():
+            descriptor = font.get("/FontDescriptor")
+            if (_name(font.get("/Subtype")) in ("/Type1", "/TrueType") and _name(font.get("/Encoding")) == "/WinAnsiEncoding"
+                    and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))
+                    and any(code < 32 for code in codes)):
+                undefined_code_fonts.add(_name(font.get("/BaseFont"))[1:])
             if _name(font.get("/Subtype")) == "/Type0":
                 if _type0_defect(font, codes, state["level"]):
                     state["font_defects"] += 1
@@ -970,6 +976,18 @@ def analyze_pdf(
             "Conversion changes the byte stream and can invalidate existing signatures.",
             Severity.ERROR,
             repairable=False,
+        )
+    if undefined_code_fonts:
+        # pdf.js issue18059: the embedded font gives these codes .notdef with a width the
+        # dictionary does not have; Ghostscript fails 1b 6.3.5-2 and changes the text at 2b (measured).
+        report.add(
+            "undefined_codes",
+            "Unembedded font(s) show codes below 32, for which WinAnsiEncoding defines no glyph; "
+            "an embedded font would draw .notdef there, which PDF/A rejects, and any other glyph would be a guess: "
+            f"{', '.join(sorted(undefined_code_fonts))}.",
+            Severity.ERROR,
+            repairable=False,
+            fonts=sorted(undefined_code_fonts),
         )
     if state["fonts_unembedded"]:
         report.add(
