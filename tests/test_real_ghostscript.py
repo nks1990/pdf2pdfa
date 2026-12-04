@@ -237,6 +237,31 @@ def test_type0_cid_font(tmp_path):
     assert _convert(tmp_path, source, "2b", validate=False).backend == "ghostscript"
 
 
+_ASCII_CMAP = b"""/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def
+/CMapName /Ascii-H def /CMapType 1 def
+1 begincodespacerange <00> <FF> endcodespacerange
+1 begincidrange <20> <7E> 3 endcidrange
+endcmap CMapName currentdict /CMap defineresource pop end end
+"""
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_embedded_cmap_keeps_the_cidfont_character_collection(tmp_path, level):
+    # Ghostscript 10.08 writes this CMap with an empty Registry and Ordering (veraPDF 6.3.3.1-1, 6.2.11.3.1-1).
+    source = arial_type0_pdf(tmp_path / "in.pdf", widths=False)
+    with Pdf.open(source, allow_overwriting_input=True) as pdf:
+        font = pdf.pages[0].Resources.Font.F1
+        font.Encoding = pdf.make_stream(
+            _ASCII_CMAP, Type=Name.CMap, CMapName=Name("/Ascii-H"),
+            CIDSystemInfo=Dictionary(Registry=String("Adobe"), Ordering=String("Identity"), Supplement=0),
+        )
+        pdf.pages[0].Contents = pdf.make_stream(b"BT /F1 36 Tf 72 600 Td (Hello CID) Tj ET")  # ASCII -> Arial GID
+        pdf.save(source)
+    assert _convert(tmp_path, source, level, validate=False).backend == "ghostscript"
+
+
 @pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
 @pytest.mark.parametrize(
     ("level", "base_font", "backend"),
