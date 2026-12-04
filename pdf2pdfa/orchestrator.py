@@ -85,6 +85,8 @@ _UNREPAIRABLE = {
     "broken_font_program",
     "missing_colorants",
     "undefined_codes",
+    "unembedded_identity_cid_fonts",
+    "private_use_codes",
 }
 
 def _requires_full_rewrite(report: PreflightReport) -> bool:

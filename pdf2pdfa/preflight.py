@@ -180,8 +180,8 @@ def _forbidden_actions(action: Any, found: set[str]) -> None:
         if isinstance(current, pikepdf.Array):
             pending.extend(current)
             continue
-        if not isinstance(current, pikepdf.Dictionary):
-            continue  # e.g. an /OpenAction destination array element
+        if not isinstance(current, pikepdf.Dictionary) or "/S" not in current:
+            continue  # e.g. an /OpenAction destination array element, page dictionary included
         if current.objgen != (0, 0):
             if current.objgen in seen:
                 continue
@@ -428,13 +428,44 @@ def _truncated_post_table(font: Any) -> bool:
     return post.offset + 34 + 2 * glyphs > len(data)  # 32-byte header, numGlyphs, one index per glyph
 
 
+def _cmap_maps_outside_codespace(cmap: Any) -> bool:
+    """True when an embedded CMap maps a code that none of its codespace ranges contains (PDF 32000 9.7.6.2).
+
+    Which glyph such a code shows is up to the reader. pdf.js issue11768_reduced maps <e0>
+    inside the 3-byte range <e08080> <efbfbf>; Ghostscript 10.08 then shows .notdef with a
+    width /W does not give (veraPDF 6.3.6-1, 6.2.11.5-1) and the fast path a .notdef (6.2.11.8-1).
+    """
+    if not isinstance(cmap, pikepdf.Stream):
+        return False
+    try:
+        data = cmap.read_bytes()
+    except pikepdf.PdfError:
+        return False  # undecodable: not this measured defect
+
+    def codes(operator: bytes) -> list[bytes]:
+        found = []
+        for chunk in re.findall(rb"begin" + operator + rb"(.*?)end" + operator, data, re.S):
+            found += [bytes.fromhex(h.decode()) for h in (re.sub(rb"\s", b"", h) for h in re.findall(rb"<([0-9A-Fa-f\s]*)>", chunk))
+                      if len(h) % 2 == 0]
+        return found
+
+    spaces = codes(b"codespacerange")
+    if not spaces:
+        return False  # ranges inherited through usecmap are not read
+    ranges = list(zip(spaces[0::2], spaces[1::2]))
+    return any(
+        not any(len(low) == len(code) and all(a <= c <= b for a, c, b in zip(low, code, high)) for low, high in ranges)
+        for code in codes(b"cidchar") + codes(b"cidrange") + codes(b"notdefrange")
+    )
+
+
 def _type0_defect(font: Any, cids: set[int], level: str) -> str | None:
     """Why the fast path cannot keep Type0 *font* that shows *cids* as it is, or None.
 
     It keeps only an embedded Identity-H font that passes what veraPDF 1.26 checks
-    (19005-2 6.2.11, 19005-1 6.3): /Type /Font, a /CIDToGIDMap for CIDFontType2, a
-    program it reads, a glyph other than .notdef for every CID shown, program and
-    dictionary widths within 1 unit, and at 1b no subset and no /W array over 8191 elements.
+    (19005-2 6.2.11, 19005-1 6.3): /Type /Font, a program it reads, a glyph other than .notdef for every CID shown, program and
+    dictionary widths within 1 unit, and at 1b no /W array over 8191 elements and no subset
+    other than a CIDFontType2 with /CIDToGIDMap /Identity.
     """
     descendants = font.get("/DescendantFonts")
     if _name(font.get("/Encoding")) != "/Identity-H" or not isinstance(descendants, pikepdf.Array) or len(descendants) != 1:
@@ -442,10 +473,12 @@ def _type0_defect(font: Any, cids: set[int], level: str) -> str | None:
     descendant = descendants[0]
     if _name(font.get("/Type")) != "/Font" or _name(descendant.get("/Type")) != "/Font":
         return "no /Type /Font"
-    if _name(descendant.get("/Subtype")) == "/CIDFontType2" and "/CIDToGIDMap" not in descendant:
-        return "no /CIDToGIDMap"
     names = (descendant.get("/BaseFont"), (descendant.get("/FontDescriptor") or {}).get("/FontName"))
-    if level == "1b" and any(isinstance(n, pikepdf.Name) and re.match(rb"/[A-Z]{6}\+", n.unparse()) for n in names):
+    # With /CIDToGIDMap /Identity the fast path writes the /CIDSet from the program's glyph count.
+    # An absent map is that default (PDF 32000 Table 117); repair_pdfa_objects writes it.
+    identity_map = (_name(descendant.get("/Subtype")) == "/CIDFontType2"
+                    and _name(descendant.get("/CIDToGIDMap", pikepdf.Name.Identity)) == "/Identity")
+    if level == "1b" and not identity_map and any(isinstance(n, pikepdf.Name) and re.match(rb"/[A-Z]{6}\+", n.unparse()) for n in names):
         return "a subset, whose /CIDSet (19005-1 6.3.5) the fast path does not compute"
     try:
         program = cid_widths(descendant, cids)
@@ -690,7 +723,8 @@ def analyze_pdf(
         javascript = bool(names and names.get("/JavaScript")) or _has_javascript_action(root)
 
         open_action = root.get("/OpenAction")
-        if open_action is not None and _name(open_action.get("/S")) == "/JavaScript":
+        # A destination array has no /S; pikepdf 10.3.0 raises on Array.get with a name.
+        if isinstance(open_action, pikepdf.Dictionary) and _name(open_action.get("/S")) == "/JavaScript":
             javascript = True
         if open_action is not None:
             _forbidden_actions(open_action, forbidden_actions)
@@ -775,15 +809,35 @@ def analyze_pdf(
         programs: dict[tuple[int, int], Any] = {}
         space_repairs = None
         undefined_code_fonts: set[str] = set()
+        identity_cid_fonts: set[str] = set()
+        private_use_fonts: set[str] = set()
         for font, codes in state["used_fonts"].values():
             descriptor = font.get("/FontDescriptor")
             if (_name(font.get("/Subtype")) in ("/Type1", "/TrueType") and _name(font.get("/Encoding")) == "/WinAnsiEncoding"
                     and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))
                     and any(code < 32 for code in codes)):
                 undefined_code_fonts.add(_name(font.get("/BaseFont"))[1:])
+            if _name(font.get("/Subtype")) != "/Type0" and isinstance(font.get("/Encoding"), pikepdf.Stream):
+                # PDF 32000 Table 111: a name or a dictionary. pdf.js issue14821 points it at a content stream;
+                # Ghostscript 10.08 renders and rewrites such a font with different glyphs (measured).
+                broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} has a stream, not a name or dictionary, as its /Encoding")
             if _name(font.get("/Subtype")) == "/Type0":
+                for descendant in font.get("/DescendantFonts") or []:
+                    descriptor = descendant.get("/FontDescriptor") if isinstance(descendant, pikepdf.Dictionary) else None
+                    info = descendant.get("/CIDSystemInfo") if isinstance(descendant, pikepdf.Dictionary) else None
+                    if (isinstance(info, pikepdf.Dictionary) and str(info.get("/Ordering", "")) == "Identity"
+                            and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))):
+                        identity_cid_fonts.add(_name(font.get("/BaseFont"))[1:])
+                    # Under a UCS-2/UTF-16 CMap a 2-byte code is a UTF-16 unit: U+E000..U+F8FF is private use,
+                    # whose glyph only the font it was agreed with defines (Unicode 3.13).
+                    if (any(form in _name(font.get("/Encoding")) for form in ("-UCS2-", "-UTF16-"))
+                            and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))
+                            and any(0xE000 <= code <= 0xF8FF for code in codes)):
+                        private_use_fonts.add(_name(font.get("/BaseFont"))[1:])
                 if _type0_defect(font, codes, state["level"]):
                     state["font_defects"] += 1
+                if _cmap_maps_outside_codespace(font.get("/Encoding")):
+                    broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} has a CMap that maps codes outside its codespace ranges")
                 # PDF 32000 Table 126: a CIDFontType0 program is CFF. Given a Type 1 program, Ghostscript
                 # 10.08 writes a substitute font and the text is lost (measured); a CFF program under
                 # the /FontFile key it reads correctly (measured), so the bytes decide, not the key.
@@ -988,6 +1042,28 @@ def analyze_pdf(
             Severity.ERROR,
             repairable=False,
             fonts=sorted(undefined_code_fonts),
+        )
+    if identity_cid_fonts:
+        # pdf.js issue5244 and 22 more local files: Ghostscript 10.08 draws them with DroidSansFallback's glyph
+        # of the same index and writes its widths, which differed for 310 of the 354 CIDs measured at 2b.
+        report.add(
+            "unembedded_identity_cid_fonts",
+            "Unembedded CIDFont(s) with the Identity character collection: their CIDs index glyphs of a font "
+            "program the file does not carry, so any glyph and width embedded for them would be a guess: "
+            f"{', '.join(sorted(identity_cid_fonts))}.",
+            Severity.ERROR,
+            repairable=False,
+            fonts=sorted(identity_cid_fonts),
+        )
+    if private_use_fonts:
+        # pdf.js issue19182: Ghostscript 10.08 renders U+E687 in PMingLiU as nothing and embeds a glyph for it.
+        report.add(
+            "private_use_codes",
+            "Unembedded font(s) show Unicode private-use code points, whose glyphs only the original font "
+            f"defines, so any glyph embedded for them would be a guess: {', '.join(sorted(private_use_fonts))}.",
+            Severity.ERROR,
+            repairable=False,
+            fonts=sorted(private_use_fonts),
         )
     if state["fonts_unembedded"]:
         report.add(

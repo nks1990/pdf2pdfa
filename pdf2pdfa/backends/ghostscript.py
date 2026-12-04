@@ -20,21 +20,23 @@ from fontTools.ttLib import TTFont, TTLibError
 import pikepdf
 
 from .._process import run_bounded
+from ..fonts import sfnt_fixed_table_lengths
 from ..icc import DEFAULT_ICC_PROFILE, read_icc_profile
 from ..preflight import _forbidden_actions, _inherited, _iter_embedded_files, _iter_outline
 from .base import BackendResult, BackendUnavailableError, ConversionBackendError
 from .pikepdf_backend import _repair_embedded_files, repair_pdfa_objects
 
 
-def _drop_empty_font_tables(pdf: pikepdf.Pdf) -> None:
-    """Remove zero-length tables from embedded TrueType programs.
+def _repair_font_tables(pdf: pikepdf.Pdf) -> None:
+    """Repair the table directory of embedded TrueType programs for Ghostscript.
 
     cairo 1.16 subsets (measured: RFC 9110, RFC 9000) carry zero-length 'name',
     'OS/2', 'cvt ', 'fpgm' and 'prep' tables. With them Ghostscript 10.08 stops
     with /invalidfont when an annotation is drawn on a page using the font
     (caused by 'name'), and an empty 'OS/2' makes it write the font unembedded
     ("licensing restrictions"). A zero-length table holds no data at all, so
-    dropping it changes no glyph, metric or name.
+    dropping it changes no glyph, metric or name. Fixed-size tables declared
+    longer than their format get their exact length (sfnt_fixed_table_lengths).
     """
     for descriptor in pdf.objects:
         program = descriptor.get("/FontFile2") if isinstance(descriptor, pikepdf.Dictionary) else None
@@ -43,6 +45,10 @@ def _drop_empty_font_tables(pdf: pikepdf.Pdf) -> None:
         data = program.read_bytes()
         if data[:4] not in (b"\x00\x01\x00\x00", b"true"):
             continue  # not a single TrueType program; Ghostscript judges it
+        if sfnt_fixed_table_lengths(data) != data:
+            data = sfnt_fixed_table_lengths(data)
+            program.write(data)
+            program["/Length1"] = len(data)
         try:
             font = TTFont(BytesIO(data))
         except TTLibError:
@@ -106,7 +112,7 @@ def _strip_forbidden_actions(source: Path, target: Path, level: str) -> None:
         # pdfwrite copies annotation flags, OC configurations and file
         # specifications verbatim, so they need the fast path's repairs too.
         repair_pdfa_objects(pdf, level)
-        _drop_empty_font_tables(pdf)
+        _repair_font_tables(pdf)
         pdf.save(target)
 
 

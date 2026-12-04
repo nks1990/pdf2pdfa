@@ -200,6 +200,37 @@ def test_cidfonttype0_with_a_cff_program_under_fontfile_is_not_refused(tmp_path)
     assert "broken_font_program" not in _codes(_cid_type0_pdf(tmp_path / "in.pdf", cff), "2b")
 
 
+def _embedded_cmap_pdf(path: Path, mappings: bytes) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    cmap = pdf.make_stream(b"begincmap 2 begincodespacerange <00> <7f> <e08080> <efbfbf> endcodespacerange "
+                           + mappings + b" endcmap")
+    cmap.update(Dictionary(Type=Name.CMap, CMapName=Name("/Test-H"), WMode=0,
+                           CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Japan1", Supplement=6)))
+    cid_font = Dictionary(Type=Name.Font, Subtype=Name.CIDFontType2, BaseFont=Name.TestFont,
+                          CIDSystemInfo=Dictionary(Registry="Adobe", Ordering="Japan1", Supplement=6))
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type0, BaseFont=Name.TestFont, Encoding=cmap,
+                      DescendantFonts=Array([pdf.make_indirect(cid_font)]))
+    pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F0=pdf.make_indirect(font)))
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td <e0e0> Tj ET")
+    pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cmap_mapping_a_code_outside_its_codespace_is_refused(tmp_path, level):
+    # pdf.js issue11768_reduced: <e0> lies in no 1-byte range; Ghostscript showed .notdef (6.3.6-1, 6.2.11.5-1).
+    source = _embedded_cmap_pdf(tmp_path / "in.pdf", b"1 begincidchar <e0> 151 endcidchar")
+    with pytest.raises(ConversionError, match="CMap that maps codes outside its codespace ranges"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_cmap_mapping_codes_inside_its_codespace_is_not_refused(tmp_path):
+    source = _embedded_cmap_pdf(tmp_path / "in.pdf", b"1 begincidchar <41> 34 endcidchar 1 begincidrange <e08080> <e080bf> 100 endcidrange")
+    assert "broken_font_program" not in _codes(source, "2b")
+
+
 def _helvetica_pdf(path: Path, text: bytes) -> Path:
     pdf = Pdf.new()
     pdf.add_blank_page()
@@ -221,6 +252,51 @@ def test_unembedded_winansi_font_showing_codes_below_32_is_refused(tmp_path, lev
 
 def test_unembedded_winansi_font_showing_printable_codes_is_not_refused(tmp_path):
     assert "undefined_codes" not in _codes(_helvetica_pdf(tmp_path / "in.pdf", b"DE"), "2b")
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_simple_font_with_a_stream_as_encoding_is_refused(tmp_path, level):
+    # pdf.js issue14821 points a TrueType /Encoding at a content stream: Ghostscript draws other glyphs (strict 75.8).
+    source = _helvetica_pdf(tmp_path / "in.pdf", b"DE")
+    with Pdf.open(source, allow_overwriting_input=True) as pdf:
+        font = pdf.pages[0].Resources.Font.F0
+        font.Encoding = pdf.make_stream(b"BT ET")
+        pdf.save(source)
+    with pytest.raises(ConversionError, match="Helvetica has a stream, not a name or dictionary, as its /Encoding"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def _utf16_cid_pdf(path: Path, text: str) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    descendant = Dictionary(
+        Type=Name.Font, Subtype=Name.CIDFontType2, BaseFont=Name("/PMingLiU"),
+        CIDSystemInfo=Dictionary(Registry=b"Adobe", Ordering=b"CNS1", Supplement=4),
+        FontDescriptor=Dictionary(Type=Name.FontDescriptor, FontName=Name("/PMingLiU"), Flags=4,
+                                  FontBBox=[0, -200, 1000, 800], ItalicAngle=0, Ascent=800, Descent=-200,
+                                  CapHeight=700, StemV=80),
+    )
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type0, BaseFont=Name("/PMingLiU"),
+                      Encoding=Name("/UniCNS-UTF16-H"), DescendantFonts=[descendant])
+    pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F0=pdf.make_indirect(font)))
+    hexed = text.encode("utf-16-be").hex().encode()
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td <" + hexed + b"> Tj ET")
+    pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_unembedded_utf16_font_showing_private_use_code_points_is_refused(tmp_path, level):
+    # pdf.js issue19182 shows U+E687 in unembedded PMingLiU: Ghostscript renders nothing and embeds a glyph.
+    source = _utf16_cid_pdf(tmp_path / "in.pdf", "胡")
+    with pytest.raises(ConversionError, match="private-use.*PMingLiU"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_unembedded_utf16_font_showing_assigned_code_points_is_not_refused(tmp_path):
+    assert "private_use_codes" not in _codes(_utf16_cid_pdf(tmp_path / "in.pdf", "胡駿"), "2b")
 
 
 def _devicen_pdf(path: Path, names: list[str], colorants: bool) -> Path:

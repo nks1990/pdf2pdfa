@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+import struct
 from io import BytesIO
 from pathlib import Path
 
@@ -118,6 +119,28 @@ def type1_program_with_space(font) -> bytes:
     return result
 
 
+_FIXED_TABLE_SIZES = {b"head": {b"\x00\x01\x00\x00": 54}, b"hhea": {b"\x00\x01\x00\x00": 36},
+                      b"maxp": {b"\x00\x01\x00\x00": 32, b"\x00\x00\x50\x00": 6}}
+
+
+def sfnt_fixed_table_lengths(data: bytes) -> bytes:
+    """*data* with each 'head', 'hhea' and 'maxp' directory length cut to the size its version fixes.
+
+    Bytes past that size belong to no field. pdf.js issue10402 declares each of the three
+    one byte longer: fontTools rejects the tables, and after Ghostscript 10.08 veraPDF
+    reports the font as not embedded (19005-1 6.3.4-1, 19005-2 6.2.11.4.1-1, measured).
+    """
+    if data[:4] not in (b"\x00\x01\x00\x00", b"true") or len(data) < 12:
+        return data
+    fixed = bytearray(data)
+    for record in range(12, min(12 + 16 * int.from_bytes(data[4:6], "big"), len(data) - 15), 16):
+        offset, length = int.from_bytes(data[record + 8:record + 12], "big"), int.from_bytes(data[record + 12:record + 16], "big")
+        size = _FIXED_TABLE_SIZES.get(data[record:record + 4], {}).get(data[offset:offset + 4])
+        if size is not None and length > size:
+            fixed[record + 12:record + 16] = size.to_bytes(4, "big")
+    return bytes(fixed)
+
+
 def cid_widths(descendant, cids: set[int]) -> dict[int, float]:
     """Width in 1/1000 em of each CID in *cids* that the embedded CIDFont program has a glyph for.
 
@@ -129,7 +152,8 @@ def cid_widths(descendant, cids: set[int]) -> dict[int, float]:
     subtype, descriptor = str(descendant.get("/Subtype")), descendant.get("/FontDescriptor") or Dictionary()
     try:
         if subtype == "/CIDFontType2" and "/FontFile2" in descriptor:
-            tt = TTFont(BytesIO(descriptor.FontFile2.read_bytes()), lazy=True)
+            # Read as Ghostscript gets it; the fast path keeps the bytes, which veraPDF reads alike.
+            tt = TTFont(BytesIO(sfnt_fixed_table_lengths(descriptor.FontFile2.read_bytes())), lazy=True)
             count, metrics, order = tt["maxp"].numGlyphs, tt["hmtx"].metrics, tt.getGlyphOrder()
             mapping = descendant.get("/CIDToGIDMap")
             data = mapping.read_bytes() if isinstance(mapping, Stream) else None
@@ -161,7 +185,8 @@ def cid_widths(descendant, cids: set[int]) -> dict[int, float]:
                 scale *= top.FDArray[fd].FontMatrix[0]
             widths[cid] = extractor.width * scale * 1000
         return widths
-    except (DataDecodingError, TTLibError, KeyError, AttributeError, ValueError, IndexError, EOFError, AssertionError) as exc:
+    except (DataDecodingError, TTLibError, KeyError, AttributeError, ValueError, IndexError, EOFError, AssertionError,
+            struct.error) as exc:  # struct.error: a truncated table, e.g. 'post' in pdf.js issue7074_reduced
         raise ValueError(f"unreadable CIDFont program: {exc}") from exc
 
 
