@@ -96,3 +96,20 @@ def test_1b_subset_is_kept_only_when_its_cidset_follows_from_the_program(tmp_pat
             descendant.CIDToGIDMap = pdf.make_stream(b"".join(gid.to_bytes(2, "big") for gid in range(4000)))
             pdf.save(source)
     assert analyze_pdf(source, "1b").features["font_defects"] == defects
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+def test_truncated_post_table_is_a_font_defect_not_a_crash(tmp_path):
+    # pdf.js issue7074_reduced: fontTools raised struct.error out of analyze_pdf.
+    source = arial_type0_pdf(tmp_path / "in.pdf")
+    with pikepdf.Pdf.open(source, allow_overwriting_input=True) as pdf:
+        program = pdf.pages[0].Resources.Font.F1.DescendantFonts[0].FontDescriptor.FontFile2
+        data = bytearray(program.read_bytes())
+        for record in range(12, 12 + 16 * int.from_bytes(data[4:6], "big"), 16):
+            if data[record:record + 4] == b"post":  # as issue7074: format 2.0, but only its 32-byte header
+                offset = int.from_bytes(data[record + 8:record + 12], "big")
+                data[offset:offset + 4] = b"\x00\x02\x00\x00"
+                data[record + 12:record + 16] = (32).to_bytes(4, "big")
+        program.write(bytes(data))
+        pdf.save(source)
+    assert analyze_pdf(source, "2b").features["font_defects"] == 1

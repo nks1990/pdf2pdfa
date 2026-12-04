@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+import struct
 from io import BytesIO
 from pathlib import Path
 
@@ -184,7 +185,8 @@ def cid_widths(descendant, cids: set[int]) -> dict[int, float]:
                 scale *= top.FDArray[fd].FontMatrix[0]
             widths[cid] = extractor.width * scale * 1000
         return widths
-    except (DataDecodingError, TTLibError, KeyError, AttributeError, ValueError, IndexError, EOFError, AssertionError) as exc:
+    except (DataDecodingError, TTLibError, KeyError, AttributeError, ValueError, IndexError, EOFError, AssertionError,
+            struct.error) as exc:  # struct.error: a truncated table, e.g. 'post' in pdf.js issue7074_reduced
         raise ValueError(f"unreadable CIDFont program: {exc}") from exc
 
 
