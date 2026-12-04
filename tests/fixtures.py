@@ -7,6 +7,7 @@ so failures are easy to diagnose.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pikepdf
@@ -133,6 +134,9 @@ def type0_font_pdf(path: Path) -> Path:
     pdf.save(path)
     pdf.close()
     return path
+
+
+ARIAL = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"
 
 
 def device_rgb_image_pdf(path: Path) -> Path:

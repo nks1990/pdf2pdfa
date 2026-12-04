@@ -10,12 +10,13 @@ from __future__ import annotations
 from collections import Counter
 import io
 import re
+import struct
 from pathlib import Path
 from typing import Any, Iterable
 
 from fontTools.encodings.StandardEncoding import StandardEncoding
 from fontTools.misc import psLib
-from fontTools.ttLib import TTLibError
+from fontTools.ttLib import TTFont, TTLibError
 from fontTools.ttLib.sfnt import SFNTReader
 import pikepdf
 from pikepdf import Pdf
@@ -286,13 +287,27 @@ def _simple_font_defect(font: Any, level: str) -> bool:
         return True
     if subtype == "/TrueType":
         encoding = font.get("/Encoding")
-        if int(descriptor.get("/Flags", 0)) & 4:  # symbolic
-            return encoding is not None
-        if isinstance(encoding, pikepdf.Dictionary):
+        symbolic = bool(int(descriptor.get("/Flags", 0)) & 4)
+        if symbolic and encoding is not None:
+            return True
+        if not symbolic and isinstance(encoding, pikepdf.Dictionary):
             # PDF/A-2 allows some /Differences, but only against the font's
             # cmap, which this dictionary check does not read.
-            return "/Differences" in encoding or _name(encoding.get("/BaseEncoding")) not in _TRUETYPE_ENCODINGS
-        return _name(encoding) not in _TRUETYPE_ENCODINGS
+            if "/Differences" in encoding or _name(encoding.get("/BaseEncoding")) not in _TRUETYPE_ENCODINGS:
+                return True
+        elif not symbolic and _name(encoding) not in _TRUETYPE_ENCODINGS:
+            return True
+        if "/FontFile2" in descriptor:
+            # The cmap subtables veraPDF 1.26 counts (19005-1 6.3.7-3, 19005-2 6.2.11.6-1/-4).
+            try:
+                program = TTFont(io.BytesIO(descriptor.FontFile2.read_bytes()), lazy=True)
+                tables = program["cmap"].tables if "cmap" in program else []
+            except (TTLibError, AssertionError, struct.error):
+                return False  # not an sfnt: a broken program is only visible to a validator
+            count, has_30 = len(tables), any((t.platformID, t.platEncID) == (3, 0) for t in tables)
+            if not symbolic:
+                return level != "1b" and count <= (1 if has_30 else 0)
+            return count != 1 and (level == "1b" or not has_30)
     return False
 
 
