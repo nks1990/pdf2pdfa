@@ -86,6 +86,26 @@ def collect_device_names(color_space: Any, found: set[str]) -> None:
             collect_device_names(item, found)
 
 
+def _collect_missing_colorants(color_space: Any, found: set[str], depth: int = 0) -> None:
+    """Add the DeviceN spot colorants inside *color_space* that its /Colorants does not describe.
+
+    19005-2 6.2.4.4 requires every spot colorant in /Colorants; veraPDF 1.26 exempts
+    Cyan, Magenta, Yellow, Black and None (measured).
+    """
+    if not isinstance(color_space, pikepdf.Array) or depth > 4:
+        return
+    if len(color_space) >= 4 and _name(color_space[0]) == "/DeviceN" and isinstance(color_space[1], pikepdf.Array):
+        attributes = color_space[4] if len(color_space) > 4 else None
+        colorants = attributes.get("/Colorants") if isinstance(attributes, pikepdf.Dictionary) else None
+        described = set(colorants.keys()) if isinstance(colorants, pikepdf.Dictionary) else set()
+        found.update(
+            str(name)[1:] for name in color_space[1]
+            if _name(name) not in ("/Cyan", "/Magenta", "/Yellow", "/Black", "/None") and str(name) not in described
+        )
+    for item in color_space:
+        _collect_missing_colorants(item, found, depth + 1)
+
+
 def _optional_content_hides(pdf: Pdf) -> bool:
     """True when the default optional-content view may hide content (PDF 32000 8.11.4).
 
@@ -509,6 +529,7 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
         elif isinstance(value, pikepdf.Array) and value:
             state["color_space_families"][_name(value[0])] += 1
             collect_device_names(value, state["content_device_colors"])
+            _collect_missing_colorants(value, state["missing_colorants"])
 
     color_spaces = resources.get("/ColorSpace")
     if color_spaces:
@@ -553,6 +574,7 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
                 collect_device_names(
                     pattern.Shading.get("/ColorSpace"), state["content_device_colors"]
                 )
+                _collect_missing_colorants(pattern.Shading.get("/ColorSpace"), state["missing_colorants"])
 
     xobjects = resources.get("/XObject")
     if xobjects:
@@ -642,6 +664,7 @@ def analyze_pdf(
         "transparency": False,
         "inline_interpolate": False,
         "transfer_functions": False,
+        "missing_colorants": set(),
         "used_fonts": {},  # font key -> (font, codes shown)
     }
     forbidden_actions: set[str] = set()
@@ -914,6 +937,15 @@ def analyze_pdf(
             "transfer_functions",
             f"A graphics state uses a transfer function (/TR or /TR2), which PDF/A-{policy.level} "
             "forbids; removing it changes the rendered colours.",
+            Severity.ERROR,
+            repairable=False,
+        )
+    if state["missing_colorants"] and policy.level[0] != "1":
+        report.add(
+            "missing_colorants",
+            f"A DeviceN colour space has spot colorants that its /Colorants does not describe, which "
+            f"PDF/A-{policy.level} requires: {', '.join(sorted(state['missing_colorants']))}. Describing them "
+            "would mean inventing how each one looks on its own.",
             Severity.ERROR,
             repairable=False,
         )

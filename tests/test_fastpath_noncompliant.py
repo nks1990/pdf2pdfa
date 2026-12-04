@@ -200,6 +200,36 @@ def test_cidfonttype0_with_a_cff_program_under_fontfile_is_not_refused(tmp_path)
     assert "broken_font_program" not in _codes(_cid_type0_pdf(tmp_path / "in.pdf", cff), "2b")
 
 
+def _devicen_pdf(path: Path, names: list[str], colorants: bool) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    tint = pdf.make_stream(b"{" + b" dup" * 4 + b" pop}", FunctionType=4, Domain=Array([0, 1] * len(names)),
+                           Range=Array([0, 1] * 4))
+    space = Array([Name.DeviceN, Array([Name("/" + n) for n in names]), Name.DeviceCMYK, tint])
+    if colorants:
+        separation = Array([Name.Separation, Name("/" + names[0]), Name.DeviceCMYK, tint])
+        space.append(Dictionary(Colorants=Dictionary({"/" + names[0]: separation})))
+    # pdf.js issue9940 puts it under an Indexed image space; this nests it the same way.
+    pdf.pages[0].obj["/Resources"] = Dictionary(ColorSpace=Dictionary(CS0=Array([Name.Indexed, space, 0, b"\x80"])))
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"/CS0 cs 0 scn 0 0 10 10 re f")
+    pdf.save(path)
+    return path
+
+
+def test_devicen_spot_colorant_without_colorants_is_refused_at_2b(tmp_path):
+    # veraPDF 6.2.4.4-1 on both backends; the Colorants entry cannot be derived without guessing.
+    source = _devicen_pdf(tmp_path / "in.pdf", ["Spot"], colorants=False)
+    assert "missing_colorants" not in _codes(source, "1b")
+    with pytest.raises(ConversionError, match="Spot"):
+        Converter(level="2b", validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+@pytest.mark.parametrize("names, colorants", [(["Spot"], True), (["Cyan", "None"], False)])
+def test_devicen_with_described_or_process_colorants_is_not_refused(tmp_path, names, colorants):
+    assert "missing_colorants" not in _codes(_devicen_pdf(tmp_path / "in.pdf", names, colorants), "2b")
+
+
 def _image(pdf: Pdf, **extra):
     img = pdf.make_stream(bytes([0, 0, 255] * 4))
     for key, value in dict(Type=Name.XObject, Subtype=Name.Image, Width=2, Height=2,
