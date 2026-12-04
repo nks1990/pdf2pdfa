@@ -15,6 +15,7 @@ import pytest
 from fontTools.fontBuilder import FontBuilder
 from fontTools.misc import eexec, psLib
 from fontTools.misc.psCharStrings import T1CharString
+from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib.sfnt import SFNTReader
 from pikepdf import Array, Dictionary, Name, Pdf
@@ -164,6 +165,94 @@ def test_truetype_program_with_complete_post_table_passes(tmp_path):
     assert "broken_font_program" not in _codes(source, "2b")
 
 
+def _cid_type0_pdf(path: Path, program: bytes) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    cid_font = _type1_font(pdf.make_stream(program))
+    cid_font.Subtype = Name.CIDFontType0
+    del cid_font["/FirstChar"], cid_font["/LastChar"], cid_font["/Widths"]
+    cid_font["/CIDSystemInfo"] = Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0)
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type0, BaseFont=Name("/ABCDEF+TestFont"),
+                      Encoding=Name("/Identity-H"), DescendantFonts=Array([pdf.make_indirect(cid_font)]))
+    pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F0=pdf.make_indirect(font)))
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td <0001> Tj ET")
+    pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cidfonttype0_with_a_type1_program_is_refused(tmp_path, level):
+    # pdf.js issue11740: Ghostscript writes a substitute font; 1b fails 6.3.5-2, 2b loses the text.
+    source = _cid_type0_pdf(tmp_path / "in.pdf", TYPE1)
+    assert "broken_font_program" in _codes(source, level)
+    with pytest.raises(ConversionError, match="CIDFontType0 with a Type 1 /FontFile program"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_cidfonttype0_with_a_cff_program_under_fontfile_is_not_refused(tmp_path):
+    # pdf.js issue5751: a bare CFF under /FontFile; Ghostscript reads it and the output renders identically.
+    fb = FontBuilder(1000, isTTF=False)
+    fb.setupGlyphOrder([".notdef"])
+    fb.setupCFF("TestFont", {}, {".notdef": T2CharStringPen(500, None).getCharString()}, {})
+    cff = fb.font["CFF "].compile(fb.font)
+    assert cff[:1] == b"\x01"  # CFF header, major version 1
+    assert "broken_font_program" not in _codes(_cid_type0_pdf(tmp_path / "in.pdf", cff), "2b")
+
+
+def _helvetica_pdf(path: Path, text: bytes) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica, Encoding=Name.WinAnsiEncoding)
+    pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F0=pdf.make_indirect(font)))
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td <" + text.hex().encode() + b"> Tj ET")
+    pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_unembedded_winansi_font_showing_codes_below_32_is_refused(tmp_path, level):
+    # pdf.js issue18059 shows 2-byte strings in Helvetica: every other code is 0, which WinAnsi leaves undefined.
+    source = _helvetica_pdf(tmp_path / "in.pdf", b"\x00D\x00E")
+    with pytest.raises(ConversionError, match="codes below 32.*Helvetica"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_unembedded_winansi_font_showing_printable_codes_is_not_refused(tmp_path):
+    assert "undefined_codes" not in _codes(_helvetica_pdf(tmp_path / "in.pdf", b"DE"), "2b")
+
+
+def _devicen_pdf(path: Path, names: list[str], colorants: bool) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    tint = pdf.make_stream(b"{" + b" dup" * 4 + b" pop}", FunctionType=4, Domain=Array([0, 1] * len(names)),
+                           Range=Array([0, 1] * 4))
+    space = Array([Name.DeviceN, Array([Name("/" + n) for n in names]), Name.DeviceCMYK, tint])
+    if colorants:
+        separation = Array([Name.Separation, Name("/" + names[0]), Name.DeviceCMYK, tint])
+        space.append(Dictionary(Colorants=Dictionary({"/" + names[0]: separation})))
+    # pdf.js issue9940 puts it under an Indexed image space; this nests it the same way.
+    pdf.pages[0].obj["/Resources"] = Dictionary(ColorSpace=Dictionary(CS0=Array([Name.Indexed, space, 0, b"\x80"])))
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"/CS0 cs 0 scn 0 0 10 10 re f")
+    pdf.save(path)
+    return path
+
+
+def test_devicen_spot_colorant_without_colorants_is_refused_at_2b(tmp_path):
+    # veraPDF 6.2.4.4-1 on both backends; the Colorants entry cannot be derived without guessing.
+    source = _devicen_pdf(tmp_path / "in.pdf", ["Spot"], colorants=False)
+    assert "missing_colorants" not in _codes(source, "1b")
+    with pytest.raises(ConversionError, match="Spot"):
+        Converter(level="2b", validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+@pytest.mark.parametrize("names, colorants", [(["Spot"], True), (["Cyan", "None"], False)])
+def test_devicen_with_described_or_process_colorants_is_not_refused(tmp_path, names, colorants):
+    assert "missing_colorants" not in _codes(_devicen_pdf(tmp_path / "in.pdf", names, colorants), "2b")
+
+
 def _image(pdf: Pdf, **extra):
     img = pdf.make_stream(bytes([0, 0, 255] * 4))
     for key, value in dict(Type=Name.XObject, Subtype=Name.Image, Width=2, Height=2,
@@ -190,6 +279,21 @@ def test_fast_path_drops_image_alternates(tmp_path, level):
     with Pdf.open(tmp_path / "out.pdf") as out:
         image = out.pages[0].Resources.XObject.X0
         assert "/Alternates" not in image and image.Width == 2
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_fast_path_drops_postscript_and_opi_from_forms(tmp_path, level):
+    # pdf.js issue9940: veraPDF 6.2.9-1 (2b) rejects the keys; the form content is what is drawn.
+    def build(pdf):
+        return pdf.make_stream(b"0 0 1 1 re f", Type=Name.XObject, Subtype=Name.Form, BBox=Array([0, 0, 1, 1]),
+                               PS=pdf.make_stream(b"0 0 moveto"), Subtype2=Name.PS,
+                               OPI=Dictionary({"/1.3": Dictionary(Type=Name.OPI, Version=1.3)}))
+
+    PikePDFBackend().convert(_image_pdf(tmp_path / "in.pdf", build), tmp_path / "out.pdf", level=level)
+    with Pdf.open(tmp_path / "out.pdf") as out:
+        form = out.pages[0].Resources.XObject.X0
+        assert not {"/PS", "/Subtype2", "/OPI"} & set(form.keys())
+        assert form.read_bytes() == b"0 0 1 1 re f"
 
 
 def test_fast_path_keeps_only_the_document_xmp(tmp_path):

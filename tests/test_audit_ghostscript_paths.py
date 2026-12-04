@@ -21,10 +21,15 @@ from pdf2pdfa.backends.base import ConversionBackendError
 from pdf2pdfa.backends.ghostscript import GhostscriptBackend
 from pdf2pdfa.icc import read_icc_profile
 
+# The backend opens a PDF/A output to repair it, so that placeholder is a real one-page PDF.
+_PDFA_OUTPUT = (b"%PDF-1.7 fake pdfaid:part\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+                b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+                b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 1 1]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+
 _FAKE_GS = r'''
 import json, pathlib, sys
 args = sys.argv[1:]
-FAKE_OUTPUT = b"%PDF-1.7 fake" if "plain" in pathlib.Path(sys.argv[0]).parent.name else b"%PDF-1.7 fake pdfaid:part"
+FAKE_OUTPUT = b"%PDF-1.7 fake" if "plain" in pathlib.Path(sys.argv[0]).parent.name else PDFA_OUTPUT
 out = next(a.split("=", 1)[1] for a in args if a.startswith("-sOutputFile="))
 ps = next(a for a in args if a.endswith("PDFA_def.ps"))
 pathlib.Path(sys.argv[0]).with_name("record.json").write_text(
@@ -39,7 +44,7 @@ pathlib.Path(out).write_bytes(FAKE_OUTPUT)
 def _fake_gs(directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     script = directory / "fake_gs.py"
-    script.write_text(_FAKE_GS, encoding="utf-8")
+    script.write_text(f"PDFA_OUTPUT = {_PDFA_OUTPUT!r}\n" + _FAKE_GS, encoding="utf-8")
     if os.name == "nt":
         launcher = directory / "gs.bat"
         launcher.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="mbcs")
@@ -78,7 +83,7 @@ def test_ghostscript_writes_directly_to_requested_output(tmp_path):
 
     assert f"-sOutputFile={output.resolve()}" in _record(launcher)["args"]
     assert result.output_path == output.resolve()
-    assert output.read_bytes() == b"%PDF-1.7 fake pdfaid:part"
+    assert output.read_bytes() == _PDFA_OUTPUT
 
 
 @pytest.mark.skipif(os.name != "nt", reason="UNC admin share is Windows-only")
@@ -94,7 +99,7 @@ def test_ghostscript_output_on_another_volume(tmp_path):
 
     GhostscriptBackend(str(launcher)).convert(_source(tmp_path), output, level="2b")
 
-    assert (tmp_path / "out.pdf").read_bytes() == b"%PDF-1.7 fake pdfaid:part"
+    assert (tmp_path / "out.pdf").read_bytes() == _PDFA_OUTPUT
 
 
 def test_non_ascii_temp_dir_and_icc_name(tmp_path, monkeypatch):

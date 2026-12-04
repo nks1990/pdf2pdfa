@@ -124,6 +124,35 @@ def _repair_output_embedded_files(path: Path) -> None:
         pdf.save(path)
 
 
+def _repair_output_cmap_system_info(path: Path) -> None:
+    """Give each embedded CMap the CIDSystemInfo of its CIDFont (19005-1 6.3.3.1, 19005-2 6.2.11.3.1).
+
+    Ghostscript 10.08 writes an embedded CMap's /CIDSystemInfo with empty Registry and
+    Ordering when the input CMap program defines it as a dictionary literal or reference
+    (measured), and relabels a name-keyed CFF CIDFont Adobe-Identity while keeping its
+    CMap's original collection. The entry only labels the collection; no glyph changes.
+    """
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        changed = False
+        for obj in pdf.objects:
+            if not isinstance(obj, pikepdf.Dictionary) or obj.get("/Subtype") != pikepdf.Name.Type0:
+                continue
+            cmap, descendants = obj.get("/Encoding"), obj.get("/DescendantFonts")
+            if not isinstance(cmap, pikepdf.Stream) or not isinstance(descendants, pikepdf.Array) or not descendants:
+                continue
+            font_info, cmap_info = descendants[0].get("/CIDSystemInfo"), cmap.get("/CIDSystemInfo")
+            if not isinstance(font_info, pikepdf.Dictionary):
+                continue
+            if isinstance(cmap_info, pikepdf.Dictionary) and all(
+                str(cmap_info.get(key, "")) == str(font_info.get(key, "")) for key in ("/Registry", "/Ordering")
+            ) and int(cmap_info.get("/Supplement", -1)) >= int(font_info.get("/Supplement", 0)):
+                continue
+            cmap["/CIDSystemInfo"] = pikepdf.Dictionary(dict(font_info.items()))
+            changed = True
+        if changed:
+            pdf.save(path)
+
+
 def _content(page) -> bytes:
     contents = page.obj.get("/Contents")
     if contents is None:
@@ -383,6 +412,10 @@ class GhostscriptBackend:
                     f"Ghostscript could not keep the file PDF/A-{level} and wrote an ordinary PDF: "
                     f"{completed.stderr.strip()[-2000:]}"
                 )
+            try:
+                _repair_output_cmap_system_info(output_path)
+            except pikepdf.PdfError as exc:
+                raise ConversionBackendError(f"Could not repair CMaps in Ghostscript output: {exc}") from exc
             if part == "1":
                 try:
                     rasterized = _rasterized_pages(sanitized, output_path)

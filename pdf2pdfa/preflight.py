@@ -86,6 +86,26 @@ def collect_device_names(color_space: Any, found: set[str]) -> None:
             collect_device_names(item, found)
 
 
+def _collect_missing_colorants(color_space: Any, found: set[str], depth: int = 0) -> None:
+    """Add the DeviceN spot colorants inside *color_space* that its /Colorants does not describe.
+
+    19005-2 6.2.4.4 requires every spot colorant in /Colorants; veraPDF 1.26 exempts
+    Cyan, Magenta, Yellow, Black and None (measured).
+    """
+    if not isinstance(color_space, pikepdf.Array) or depth > 4:
+        return
+    if len(color_space) >= 4 and _name(color_space[0]) == "/DeviceN" and isinstance(color_space[1], pikepdf.Array):
+        attributes = color_space[4] if len(color_space) > 4 else None
+        colorants = attributes.get("/Colorants") if isinstance(attributes, pikepdf.Dictionary) else None
+        described = set(colorants.keys()) if isinstance(colorants, pikepdf.Dictionary) else set()
+        found.update(
+            str(name)[1:] for name in color_space[1]
+            if _name(name) not in ("/Cyan", "/Magenta", "/Yellow", "/Black", "/None") and str(name) not in described
+        )
+    for item in color_space:
+        _collect_missing_colorants(item, found, depth + 1)
+
+
 def _optional_content_hides(pdf: Pdf) -> bool:
     """True when the default optional-content view may hide content (PDF 32000 8.11.4).
 
@@ -509,6 +529,7 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
         elif isinstance(value, pikepdf.Array) and value:
             state["color_space_families"][_name(value[0])] += 1
             collect_device_names(value, state["content_device_colors"])
+            _collect_missing_colorants(value, state["missing_colorants"])
 
     color_spaces = resources.get("/ColorSpace")
     if color_spaces:
@@ -553,6 +574,7 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
                 collect_device_names(
                     pattern.Shading.get("/ColorSpace"), state["content_device_colors"]
                 )
+                _collect_missing_colorants(pattern.Shading.get("/ColorSpace"), state["missing_colorants"])
 
     xobjects = resources.get("/XObject")
     if xobjects:
@@ -642,6 +664,7 @@ def analyze_pdf(
         "transparency": False,
         "inline_interpolate": False,
         "transfer_functions": False,
+        "missing_colorants": set(),
         "used_fonts": {},  # font key -> (font, codes shown)
     }
     forbidden_actions: set[str] = set()
@@ -751,9 +774,30 @@ def analyze_pdf(
         broken_font_programs: set[str] = set()
         programs: dict[tuple[int, int], Any] = {}
         space_repairs = None
+        undefined_code_fonts: set[str] = set()
         for font, codes in state["used_fonts"].values():
-            if _name(font.get("/Subtype")) == "/Type0" and _type0_defect(font, codes, state["level"]):
-                state["font_defects"] += 1
+            descriptor = font.get("/FontDescriptor")
+            if (_name(font.get("/Subtype")) in ("/Type1", "/TrueType") and _name(font.get("/Encoding")) == "/WinAnsiEncoding"
+                    and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))
+                    and any(code < 32 for code in codes)):
+                undefined_code_fonts.add(_name(font.get("/BaseFont"))[1:])
+            if _name(font.get("/Subtype")) == "/Type0":
+                if _type0_defect(font, codes, state["level"]):
+                    state["font_defects"] += 1
+                # PDF 32000 Table 126: a CIDFontType0 program is CFF. Given a Type 1 program, Ghostscript
+                # 10.08 writes a substitute font and the text is lost (measured); a CFF program under
+                # the /FontFile key it reads correctly (measured), so the bytes decide, not the key.
+                for descendant in font.get("/DescendantFonts") or []:
+                    descriptor = descendant.get("/FontDescriptor") if isinstance(descendant, pikepdf.Dictionary) else None
+                    program = descriptor.get("/FontFile") if isinstance(descriptor, pikepdf.Dictionary) else None
+                    if _name(descendant.get("/Subtype")) != "/CIDFontType0" or not isinstance(program, pikepdf.Stream):
+                        continue
+                    try:
+                        head = program.read_bytes()[:2]
+                    except pikepdf.PdfError:
+                        continue  # undecodable: not this measured defect
+                    if head in (b"%!", b"\x80\x01"):  # Type 1, as text or PFB segments
+                        broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} is a CIDFontType0 with a Type 1 /FontFile program")
             missing = _type1_missing_glyphs(font, codes, programs)
             if missing == {32: "space"}:
                 space_repairs = _type1_space_repairs(pdf) if space_repairs is None else space_repairs
@@ -902,6 +946,15 @@ def analyze_pdf(
             Severity.ERROR,
             repairable=False,
         )
+    if state["missing_colorants"] and policy.level[0] != "1":
+        report.add(
+            "missing_colorants",
+            f"A DeviceN colour space has spot colorants that its /Colorants does not describe, which "
+            f"PDF/A-{policy.level} requires: {', '.join(sorted(state['missing_colorants']))}. Describing them "
+            "would mean inventing how each one looks on its own.",
+            Severity.ERROR,
+            repairable=False,
+        )
     if hidden_optional_content:
         report.add(
             "hidden_optional_content",
@@ -923,6 +976,18 @@ def analyze_pdf(
             "Conversion changes the byte stream and can invalidate existing signatures.",
             Severity.ERROR,
             repairable=False,
+        )
+    if undefined_code_fonts:
+        # pdf.js issue18059: the embedded font gives these codes .notdef with a width the
+        # dictionary does not have; Ghostscript fails 1b 6.3.5-2 and changes the text at 2b (measured).
+        report.add(
+            "undefined_codes",
+            "Unembedded font(s) show codes below 32, for which WinAnsiEncoding defines no glyph; "
+            "an embedded font would draw .notdef there, which PDF/A rejects, and any other glyph would be a guess: "
+            f"{', '.join(sorted(undefined_code_fonts))}.",
+            Severity.ERROR,
+            repairable=False,
+            fonts=sorted(undefined_code_fonts),
         )
     if state["fonts_unembedded"]:
         report.add(

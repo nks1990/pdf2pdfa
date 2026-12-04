@@ -384,7 +384,7 @@ def _repair_appearances(pdf: Pdf, level: str) -> None:
 
 
 def _repair_resources(pdf: Pdf, level: str) -> None:
-    """Interpolate false, no image /Alternates (19005-1 6.2.4, 19005-2 6.2.8); drop no-op TR/TR2 and, 2b+, /HTP.
+    """Interpolate false, no image /Alternates (19005-1 6.2.4, 19005-2 6.2.8), no form /PS or /OPI; drop no-op TR/TR2 and, 2b+, /HTP.
 
     Preflight refuses transfer functions that are not Identity.
     """
@@ -397,6 +397,14 @@ def _repair_resources(pdf: Pdf, level: str) -> None:
                 # one displayed, and Ghostscript's rewrite drops the alternates too.
                 logger.warning("Dropping /Alternates of image %s: PDF/A forbids alternate images", obj.objgen)
                 del obj["/Alternates"]
+        if isinstance(obj, pikepdf.Stream) and obj.get("/Subtype") == Name.Form:
+            # 19005-1 6.2.5, 19005-2 6.2.9: PostScript and OPI data are for PostScript output only;
+            # the form's content stream, which is what is rendered, is kept.
+            for key in ("/PS", "/OPI"):
+                if key in obj:
+                    del obj[key]
+            if obj.get("/Subtype2") == Name.PS:
+                del obj["/Subtype2"]
         if not isinstance(obj, (Dictionary, pikepdf.Stream)):
             continue
         resources = obj.get("/Resources")
@@ -489,8 +497,21 @@ def _remove_cid_sets(pdf: Pdf) -> None:
             del obj["/CIDSet"]
 
 
+def _repair_cid_font_type(pdf: Pdf) -> None:
+    """Add the required /Type /Font to CIDFonts (PDF 32000 9.7.4).
+
+    Without it Ghostscript 10.08 does not load the CIDFont and drops or substitutes the text (measured).
+    """
+    for obj in pdf.objects:
+        if isinstance(obj, Dictionary) and obj.get("/Subtype") == Name.Type0:
+            for descendant in obj.get("/DescendantFonts") or []:
+                if isinstance(descendant, Dictionary) and "/Type" not in descendant:
+                    descendant.Type = Name.Font
+
+
 def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     """Object-level repairs both backends need; Ghostscript copies these objects through."""
+    _repair_cid_font_type(pdf)
     if level[0] != "3":
         _remove_embedded_files(pdf)
     _repair_annotation_flags(pdf, level)
