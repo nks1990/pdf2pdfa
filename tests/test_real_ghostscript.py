@@ -263,6 +263,21 @@ def test_embedded_cmap_keeps_the_cidfont_character_collection(tmp_path, level):
 
 
 @pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cidfont_without_type_keeps_its_program(tmp_path, level):
+    # Without /Type /Font Ghostscript 10.08 substituted a .notdef-only Type1 (1b, 6.3.5-2) or dropped the text (2b).
+    source = arial_type0_pdf(tmp_path / "in.pdf")
+    with Pdf.open(source, allow_overwriting_input=True) as pdf:
+        del pdf.pages[0].Resources.Font.F1.DescendantFonts[0]["/Type"]
+        pdf.save(source)
+    assert _convert(tmp_path, source, level, validate=False).backend == "ghostscript"
+    with Pdf.open(tmp_path / f"out-{level}.pdf") as pdf:
+        (font,) = pdf.pages[0].Resources.Font.values()
+        assert "/FontFile2" in font.DescendantFonts[0].FontDescriptor
+        assert b"Tj" in pdf.pages[0].Contents.read_bytes() or b"TJ" in pdf.pages[0].Contents.read_bytes()
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
 @pytest.mark.parametrize(
     ("level", "base_font", "backend"),
     [

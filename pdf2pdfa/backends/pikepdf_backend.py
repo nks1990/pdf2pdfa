@@ -489,8 +489,21 @@ def _remove_cid_sets(pdf: Pdf) -> None:
             del obj["/CIDSet"]
 
 
+def _repair_cid_font_type(pdf: Pdf) -> None:
+    """Add the required /Type /Font to CIDFonts (PDF 32000 9.7.4).
+
+    Without it Ghostscript 10.08 does not load the CIDFont and drops or substitutes the text (measured).
+    """
+    for obj in pdf.objects:
+        if isinstance(obj, Dictionary) and obj.get("/Subtype") == Name.Type0:
+            for descendant in obj.get("/DescendantFonts") or []:
+                if isinstance(descendant, Dictionary) and "/Type" not in descendant:
+                    descendant.Type = Name.Font
+
+
 def repair_pdfa_objects(pdf: Pdf, level: str) -> None:
     """Object-level repairs both backends need; Ghostscript copies these objects through."""
+    _repair_cid_font_type(pdf)
     if level[0] != "3":
         _remove_embedded_files(pdf)
     _repair_annotation_flags(pdf, level)
