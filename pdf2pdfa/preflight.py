@@ -164,6 +164,8 @@ def _scan_content(owner: Any, state: dict[str, Any], resources: Any) -> None:
                                      for i in range(0, len(data), 2))
                     else:
                         codes.update(data)
+                        if min(data, default=32) < 32 <= max(data, default=0):
+                            state["mixed_low_codes"].add(key)
         elif op == "INLINE IMAGE":
             image = operands[0].obj
             # pikepdf 10.3 expands the abbreviated key /I to /Indexed.
@@ -699,6 +701,7 @@ def analyze_pdf(
         "transfer_functions": False,
         "missing_colorants": set(),
         "used_fonts": {},  # font key -> (font, codes shown)
+        "mixed_low_codes": set(),  # keys of simple fonts with a string mixing codes < 32 and >= 32
     }
     forbidden_actions: set[str] = set()
 
@@ -811,12 +814,18 @@ def analyze_pdf(
         undefined_code_fonts: set[str] = set()
         identity_cid_fonts: set[str] = set()
         private_use_fonts: set[str] = set()
-        for font, codes in state["used_fonts"].values():
+        for key, (font, codes) in state["used_fonts"].items():
             descriptor = font.get("/FontDescriptor")
             if (_name(font.get("/Subtype")) in ("/Type1", "/TrueType") and _name(font.get("/Encoding")) == "/WinAnsiEncoding"
                     and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))
                     and any(code < 32 for code in codes)):
-                undefined_code_fonts.add(_name(font.get("/BaseFont"))[1:])
+                # Ghostscript 10.08 (measured): at part 1 its output fails 6.3.5-2; at part 2+ it draws
+                # nothing for these codes and keeps the text, unless one string mixes them with others,
+                # where the text is lost. The fast path draws .notdef, which PDF/A rejects.
+                if state["level"].startswith("1") or key in state["mixed_low_codes"]:
+                    undefined_code_fonts.add(_name(font.get("/BaseFont"))[1:])
+                else:
+                    state["font_defects"] += 1
             if _name(font.get("/Subtype")) != "/Type0" and isinstance(font.get("/Encoding"), pikepdf.Stream):
                 # PDF 32000 Table 111: a name or a dictionary. pdf.js issue14821 points it at a content stream;
                 # Ghostscript 10.08 renders and rewrites such a font with different glyphs (measured).
@@ -1092,7 +1101,7 @@ def analyze_pdf(
     if broken_font_programs:
         report.add(
             "broken_font_program",
-            f"Embedded font program(s) that PDF/A rejects and neither backend repairs: "
+            f"Font(s) that PDF/A rejects and neither backend repairs: "
             f"{'; '.join(sorted(broken_font_programs))}.",
             Severity.ERROR,
             repairable=False,
