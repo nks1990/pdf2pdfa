@@ -6,7 +6,7 @@ All notable changes are documented here. The project follows semantic versioning
 
 - **Fixed: the Ghostscript rewrite turned pages and re-encoded lossless images as JPEG.** Both outputs passed veraPDF. pdfwrite added `/Rotate 90` to pages whose text mostly runs sideways, and stored photo-like Flate images as JPEG with visible artefacts. It now keeps each page's orientation (`-dAutoRotatePages=/None`) and writes every image it re-encodes losslessly (Flate). A JPEG that needs no colour conversion is still copied unchanged.
 
-  Measured on 25 ordinary documents at 2b with `fidelity="strict"`: 22 pass, up from 17; 2 still fail and 1 is refused before conversion. The two that fail (10 to 14 levels of colour shift on 6 pages) come from Ghostscript converting CMYK spot colours to RGB, which this change does not touch.
+  Measured on 25 ordinary documents at 2b with `fidelity="strict"`: 22 pass, 2 fail and 1 is refused before conversion. Of the five documents that failed before, three now pass. The two that still fail (10 to 14 levels of colour shift on 6 pages) come from Ghostscript converting CMYK spot colours to RGB, which this change does not touch.
 
   Cost: a JPEG that Ghostscript must convert to another colour space is now stored losslessly instead of as a second-generation JPEG. Measured on the one document with CMYK JPEGs under the sRGB OutputIntent: 3.6 MB input, 11.8 MB output (1.5 MB before).
 
