@@ -273,7 +273,8 @@ def test_simple_font_with_a_stream_as_encoding_is_refused(tmp_path, level):
         font = pdf.pages[0].Resources.Font.F0
         font.Encoding = pdf.make_stream(b"BT ET")
         pdf.save(source)
-    with pytest.raises(ConversionError, match="Helvetica has a stream, not a name or dictionary, as its /Encoding"):
+    # The font is not embedded: the message must not call it an embedded program.
+    with pytest.raises(ConversionError, match="Font\\(s\\) that PDF/A rejects.*Helvetica has a stream, not a name or dictionary, as its /Encoding"):
         Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
     assert not (tmp_path / "out.pdf").exists()
 

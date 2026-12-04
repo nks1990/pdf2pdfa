@@ -1101,7 +1101,7 @@ def analyze_pdf(
     if broken_font_programs:
         report.add(
             "broken_font_program",
-            f"Embedded font program(s) that PDF/A rejects and neither backend repairs: "
+            f"Font(s) that PDF/A rejects and neither backend repairs: "
             f"{'; '.join(sorted(broken_font_programs))}.",
             Severity.ERROR,
             repairable=False,
