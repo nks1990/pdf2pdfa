@@ -806,6 +806,7 @@ def analyze_pdf(
         programs: dict[tuple[int, int], Any] = {}
         space_repairs = None
         undefined_code_fonts: set[str] = set()
+        identity_cid_fonts: set[str] = set()
         for font, codes in state["used_fonts"].values():
             descriptor = font.get("/FontDescriptor")
             if (_name(font.get("/Subtype")) in ("/Type1", "/TrueType") and _name(font.get("/Encoding")) == "/WinAnsiEncoding"
@@ -813,6 +814,12 @@ def analyze_pdf(
                     and any(code < 32 for code in codes)):
                 undefined_code_fonts.add(_name(font.get("/BaseFont"))[1:])
             if _name(font.get("/Subtype")) == "/Type0":
+                for descendant in font.get("/DescendantFonts") or []:
+                    descriptor = descendant.get("/FontDescriptor") if isinstance(descendant, pikepdf.Dictionary) else None
+                    info = descendant.get("/CIDSystemInfo") if isinstance(descendant, pikepdf.Dictionary) else None
+                    if (isinstance(info, pikepdf.Dictionary) and str(info.get("/Ordering", "")) == "Identity"
+                            and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))):
+                        identity_cid_fonts.add(_name(font.get("/BaseFont"))[1:])
                 if _type0_defect(font, codes, state["level"]):
                     state["font_defects"] += 1
                 if _cmap_maps_outside_codespace(font.get("/Encoding")):
@@ -1021,6 +1028,18 @@ def analyze_pdf(
             Severity.ERROR,
             repairable=False,
             fonts=sorted(undefined_code_fonts),
+        )
+    if identity_cid_fonts:
+        # pdf.js issue5244 and 22 more local files: Ghostscript 10.08 draws them with DroidSansFallback's glyph
+        # of the same index and writes its widths, which differed for 310 of the 354 CIDs measured at 2b.
+        report.add(
+            "unembedded_identity_cid_fonts",
+            "Unembedded CIDFont(s) with the Identity character collection: their CIDs index glyphs of a font "
+            "program the file does not carry, so any glyph and width embedded for them would be a guess: "
+            f"{', '.join(sorted(identity_cid_fonts))}.",
+            Severity.ERROR,
+            repairable=False,
+            fonts=sorted(identity_cid_fonts),
         )
     if state["fonts_unembedded"]:
         report.add(

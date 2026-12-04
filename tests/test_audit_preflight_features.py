@@ -106,6 +106,32 @@ def test_open_action_destination_is_not_an_action(tmp_path, level):
     assert _requires_full_rewrite(report) is False
 
 
+def _unembedded_cid_font(pdf: Pdf, ordering: str) -> None:
+    descriptor = Dictionary(Type=Name.FontDescriptor, FontName=Name("/TimesNewRoman,Bold"), Flags=32,
+                            FontBBox=[0, 0, 1000, 1000], ItalicAngle=0, Ascent=900, Descent=-200, CapHeight=700, StemV=80)
+    descendant = Dictionary(Type=Name.Font, Subtype=Name.CIDFontType2, BaseFont=Name("/TimesNewRoman,Bold"),
+                            CIDSystemInfo=Dictionary(Registry=String("Adobe"), Ordering=String(ordering), Supplement=0),
+                            FontDescriptor=pdf.make_indirect(descriptor))
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type0, BaseFont=Name("/TimesNewRoman,Bold"),
+                      Encoding=Name("/Identity-H"), DescendantFonts=Array([pdf.make_indirect(descendant)]))
+    pdf.pages[0].obj.Resources = Dictionary(Font=Dictionary(F1=pdf.make_indirect(font)))
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F1 12 Tf 72 700 Td <0104> Tj ET")
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_unembedded_identity_cid_font_is_refused(tmp_path, level):
+    # pdf.js issue5244: Ghostscript drew its CIDs with another font's glyphs and widths (strict 108.3).
+    pdf = _blank()
+    _unembedded_cid_font(pdf, "Identity")
+    assert "unembedded_identity_cid_fonts" in _codes(pdf, tmp_path / "in.pdf", level)
+
+
+def test_unembedded_cid_font_of_a_named_collection_is_not_refused(tmp_path):
+    pdf = _blank()
+    _unembedded_cid_font(pdf, "Japan1")
+    assert "unembedded_identity_cid_fonts" not in _codes(pdf, tmp_path / "in.pdf", "2b")
+
+
 def test_page_additional_actions_forbidden_only_from_pdfa2(tmp_path):
     pdf = _blank()
     pdf.pages[0].obj["/AA"] = Dictionary(
