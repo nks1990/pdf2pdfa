@@ -95,8 +95,6 @@ def _requires_full_rewrite(report: PreflightReport) -> bool:
     }
     if any(issue.code in repair_codes for issue in report.issues):
         return True
-    if int(report.features.get("type0_fonts", 0) or 0) > 0:
-        return True
     if int(report.features.get("complex_fonts", 0) or 0) > 0:
         return True
     # The fast path keeps embedded fonts as they are; Ghostscript re-embeds them.

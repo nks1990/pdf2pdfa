@@ -21,7 +21,7 @@ from fontTools.ttLib.sfnt import SFNTReader
 import pikepdf
 from pikepdf import Pdf
 
-from .fonts import type1_program_with_space
+from .fonts import cid_widths, type1_program_with_space
 from .model import PreflightReport, Severity
 from .profiles import get_policy
 from .security import open_pdf, validate_input_file
@@ -135,9 +135,15 @@ def _scan_content(owner: Any, state: dict[str, Any], resources: Any) -> None:
             strings = operands[0] if op == "TJ" else operands[-1:]
             key = font.objgen if font.is_indirect else font.unparse()
             codes = state["used_fonts"].setdefault(key, (font, set()))[1]
+            two_byte = _name(font.get("/Subtype")) == "/Type0"  # read as Identity-H: a code is a CID
             for item in strings:
                 if isinstance(item, pikepdf.String):
-                    codes.update(bytes(item))
+                    data = bytes(item)
+                    if two_byte:  # -1 marks an odd trailing byte
+                        codes.update(int.from_bytes(data[i:i + 2], "big") if i + 1 < len(data) else -1
+                                     for i in range(0, len(data), 2))
+                    else:
+                        codes.update(data)
         elif op == "INLINE IMAGE":
             image = operands[0].obj
             # pikepdf 10.3 expands the abbreviated key /I to /Indexed.
@@ -400,6 +406,50 @@ def _truncated_post_table(font: Any) -> bool:
         return False
     glyphs = int.from_bytes(data[maxp.offset + 4:maxp.offset + 6], "big")
     return post.offset + 34 + 2 * glyphs > len(data)  # 32-byte header, numGlyphs, one index per glyph
+
+
+def _type0_defect(font: Any, cids: set[int], level: str) -> str | None:
+    """Why the fast path cannot keep Type0 *font* that shows *cids* as it is, or None.
+
+    It keeps only an embedded Identity-H font that passes what veraPDF 1.26 checks
+    (19005-2 6.2.11, 19005-1 6.3): /Type /Font, a /CIDToGIDMap for CIDFontType2, a
+    program it reads, a glyph other than .notdef for every CID shown, program and
+    dictionary widths within 1 unit, and at 1b no subset and no /W array over 8191 elements.
+    """
+    descendants = font.get("/DescendantFonts")
+    if _name(font.get("/Encoding")) != "/Identity-H" or not isinstance(descendants, pikepdf.Array) or len(descendants) != 1:
+        return "a CMap other than /Identity-H"
+    descendant = descendants[0]
+    if _name(font.get("/Type")) != "/Font" or _name(descendant.get("/Type")) != "/Font":
+        return "no /Type /Font"
+    if _name(descendant.get("/Subtype")) == "/CIDFontType2" and "/CIDToGIDMap" not in descendant:
+        return "no /CIDToGIDMap"
+    names = (descendant.get("/BaseFont"), (descendant.get("/FontDescriptor") or {}).get("/FontName"))
+    if level == "1b" and any(isinstance(n, pikepdf.Name) and re.match(rb"/[A-Z]{6}\+", n.unparse()) for n in names):
+        return "a subset, whose /CIDSet (19005-1 6.3.5) the fast path does not compute"
+    try:
+        program = cid_widths(descendant, cids)
+    except ValueError as exc:
+        return str(exc)
+    if cids - program.keys():
+        return "a CID shown without a glyph"
+    entries, widths, i = list(descendant.get("/W") or []), {}, 0
+    if level == "1b" and any(isinstance(e, pikepdf.Array) and len(e) > 8191 for e in [descendant.get("/W"), *entries]):
+        return "a /W array over 8191 elements"
+    try:  # c [w1 w2 ...] or c_first c_last w (PDF 1.7, 9.7.4.3)
+        while i < len(entries):
+            if isinstance(entries[i + 1], pikepdf.Array):
+                widths.update((int(entries[i]) + k, float(w)) for k, w in enumerate(entries[i + 1]))
+                i += 2
+            else:
+                widths.update((cid, float(entries[i + 2])) for cid in cids if int(entries[i]) <= cid <= int(entries[i + 1]))
+                i += 3
+    except (IndexError, TypeError, ValueError):
+        return "a malformed /W"
+    default = float(descendant.get("/DW", 1000))
+    if any(abs(width - widths.get(cid, default)) > 1 for cid, width in program.items()):
+        return "program widths that differ from /W"
+    return None
 
 
 def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, int]]) -> None:
@@ -702,6 +752,8 @@ def analyze_pdf(
         programs: dict[tuple[int, int], Any] = {}
         space_repairs = None
         for font, codes in state["used_fonts"].values():
+            if _name(font.get("/Subtype")) == "/Type0" and _type0_defect(font, codes, state["level"]):
+                state["font_defects"] += 1
             missing = _type1_missing_glyphs(font, codes, programs)
             if missing == {32: "space"}:
                 space_repairs = _type1_space_repairs(pdf) if space_repairs is None else space_repairs
@@ -883,7 +935,7 @@ def analyze_pdf(
     if state["font_defects"]:
         report.add(
             "font_dictionary",
-            f"Found {state['font_defects']} embedded font(s) whose dictionary PDF/A rejects; they need a full rewrite.",
+            f"Found {state['font_defects']} font(s) whose dictionary or program the fast path cannot keep; they need a full rewrite.",
             Severity.WARNING,
             repairable=True,
             count=state["font_defects"],

@@ -19,8 +19,12 @@ def test_rewrite_required_for_profile_blockers():
     assert _requires_full_rewrite(report) is True
 
 
-def test_rewrite_required_for_type0_fonts():
+def test_type0_fonts_alone_do_not_require_rewrite():
+    # Spec change: this used to be True; preflight now counts a Type0 font the
+    # fast path cannot keep in font_defects.
     report = PreflightReport(level="2b", features={"type0_fonts": 1})
+    assert _requires_full_rewrite(report) is False
+    report.features["font_defects"] = 1
     assert _requires_full_rewrite(report) is True
 
 

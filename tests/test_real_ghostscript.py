@@ -22,6 +22,7 @@ from pdf2pdfa.fidelity import VisualFidelityChecker
 from pdf2pdfa.icc import read_icc_profile
 from pdf2pdfa.orchestrator import ConversionError
 from pdf2pdfa.validator import VeraPDFValidator
+from tests.fixtures import ARIAL, arial_type0_pdf
 
 GS = GhostscriptBackend._discover()
 pytestmark = pytest.mark.skipif(
@@ -229,37 +230,26 @@ def test_embedded_files_are_left_out_below_3b(tmp_path, level, backend, caplog):
         assert "a.txt" in pdf.attachments  # the input is untouched
 
 
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
 def test_type0_cid_font(tmp_path):
-    fontTools = pytest.importorskip("fontTools.ttLib")
-    ttf = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"
-    if not ttf.is_file():
-        pytest.skip("needs a local TrueType font (arial.ttf)")
-    font_file = fontTools.TTFont(str(ttf))
-    gids = [font_file.getGlyphID(font_file.getBestCmap()[ord(c)]) for c in "Hello CID"]
+    # No /W: /DW 1000 disagrees with the program widths, which the fast path cannot keep.
+    source = arial_type0_pdf(tmp_path / "in.pdf", widths=False)
+    assert _convert(tmp_path, source, "2b", validate=False).backend == "ghostscript"
 
-    def type0(pdf):
-        descriptor = pdf.make_indirect(
-            Dictionary(
-                Type=Name.FontDescriptor, FontName=Name("/ArialMT"), Flags=32,
-                FontBBox=[-665, -325, 2000, 1040], ItalicAngle=0, Ascent=905,
-                Descent=-212, CapHeight=716, StemV=80,
-                FontFile2=pdf.make_stream(ttf.read_bytes()),
-            )
-        )
-        cid = Dictionary(
-            Type=Name.Font, Subtype=Name.CIDFontType2, BaseFont=Name("/ArialMT"),
-            CIDSystemInfo=Dictionary(Registry=String("Adobe"), Ordering=String("Identity"), Supplement=0),
-            FontDescriptor=descriptor, CIDToGIDMap=Name.Identity,
-        )
-        font = Dictionary(
-            Type=Name.Font, Subtype=Name.Type0, BaseFont=Name("/ArialMT"),
-            Encoding=Name("/Identity-H"), DescendantFonts=Array([pdf.make_indirect(cid)]),
-        )
-        pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F1=pdf.make_indirect(font)))
 
-    text = "".join(f"{g:04X}" for g in gids).encode()
-    source = _page(tmp_path / "in.pdf", b"BT /F1 36 Tf 72 600 Td <" + text + b"> Tj ET", build=type0)
-    assert _convert(tmp_path, source, "2b").backend == "ghostscript"
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize(
+    ("level", "base_font", "backend"),
+    [
+        ("2b", "/ABCDEF+ArialMT", "pikepdf"),  # the wrong /CIDSet is removed
+        ("1b", "/ArialMT", "pikepdf"),  # 19005-1 6.3.5 asks a /CIDSet of subsets only
+        ("1b", "/ABCDEF+ArialMT", "ghostscript"),
+    ],
+)
+def test_embedded_type0_font_takes_the_fast_path_when_it_can_keep_it(tmp_path, level, base_font, backend):
+    # Spec change: an embedded Type0 font used to send every file to Ghostscript.
+    source = arial_type0_pdf(tmp_path / "in.pdf", base_font=base_font, cid_set=b"\x80")
+    assert _convert(tmp_path, source, level, validate=False).backend == backend
 
 
 @pytest.mark.parametrize("level", ["1b", "2b"])

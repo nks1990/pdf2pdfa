@@ -8,6 +8,8 @@ from pdf2pdfa.orchestrator import _requires_full_rewrite
 from pdf2pdfa.preflight import analyze_pdf
 from pdf2pdfa.profiles import get_policy
 
+from tests.fixtures import ARIAL, arial_type0_pdf
+
 
 def test_profile_differences():
     assert get_policy("1b").allow_transparency is False
@@ -62,3 +64,23 @@ def test_names_pdfa_forbids_need_a_full_rewrite(tmp_path, name, levels):
         report = analyze_pdf(path, level)
         assert ("invalid_names" in [issue.code for issue in report.issues]) == (level in levels)
         assert _requires_full_rewrite(report) == (level in levels)
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize(
+    ("level", "kwargs", "defects"),
+    [
+        ("2b", {}, 0),
+        ("1b", {}, 0),
+        ("2b", {"base_font": "/ABCDEF+ArialMT"}, 0),
+        ("1b", {"base_font": "/ABCDEF+ArialMT"}, 1),  # 19005-1 6.3.5: a subset needs a CIDSet
+        ("2b", {"widths": False}, 1),  # /DW 1000 against the program widths
+        ("2b", {"cid_to_gid": False}, 1),
+        ("2b", {"cids": [0, 43]}, 1),  # CID 0 is .notdef
+        ("2b", {"cids": [43, 60000]}, 1),  # past the last glyph
+    ],
+)
+def test_type0_font_the_fast_path_cannot_keep_is_a_font_defect(tmp_path, level, kwargs, defects):
+    report = analyze_pdf(arial_type0_pdf(tmp_path / "in.pdf", **kwargs), level)
+    assert report.features["type0_fonts"] == 1
+    assert report.features["font_defects"] == defects

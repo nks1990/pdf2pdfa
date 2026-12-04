@@ -12,10 +12,11 @@ import re
 from io import BytesIO
 from pathlib import Path
 
+from fontTools.cffLib import CFFFontSet
 from fontTools.misc import eexec, psLib
-from fontTools.misc.psCharStrings import T1CharString
+from fontTools.misc.psCharStrings import T1CharString, T2WidthExtractor
 from fontTools.ttLib import TTFont, TTLibError
-from pikepdf import Array, Dictionary, Name, Pdf, Stream
+from pikepdf import Array, DataDecodingError, Dictionary, Name, Pdf, Stream
 
 from .font_resolver import _SUBSET_RE, resolve_font
 
@@ -115,6 +116,53 @@ def type1_program_with_space(font) -> bytes:
     if set(_suck_type1(result)["CharStrings"]) != set(parsed["CharStrings"]) | {"space"}:
         raise ValueError("adding /space did not yield exactly one new glyph")
     return result
+
+
+def cid_widths(descendant, cids: set[int]) -> dict[int, float]:
+    """Width in 1/1000 em of each CID in *cids* that the embedded CIDFont program has a glyph for.
+
+    CID 0 and CIDs that reach glyph 0 (.notdef) are left out. Reads a
+    CIDFontType2 /FontFile2 through its /CIDToGIDMap (absent means Identity) or
+    a CIDFontType0 /CIDFontType0C program through its charset. Raises ValueError
+    for any other program kind or a program that does not parse.
+    """
+    subtype, descriptor = str(descendant.get("/Subtype")), descendant.get("/FontDescriptor") or Dictionary()
+    try:
+        if subtype == "/CIDFontType2" and "/FontFile2" in descriptor:
+            tt = TTFont(BytesIO(descriptor.FontFile2.read_bytes()), lazy=True)
+            count, metrics, order = tt["maxp"].numGlyphs, tt["hmtx"].metrics, tt.getGlyphOrder()
+            mapping = descendant.get("/CIDToGIDMap")
+            data = mapping.read_bytes() if isinstance(mapping, Stream) else None
+            widths = {}
+            for cid in cids:
+                gid = int.from_bytes(data[2 * cid:2 * cid + 2], "big") if data is not None else cid
+                if 0 < gid < count and (data is None or 2 * cid + 2 <= len(data)):
+                    widths[cid] = metrics[order[gid]][0] * 1000 / tt["head"].unitsPerEm
+            return widths
+        program = descriptor.get("/FontFile3") if subtype == "/CIDFontType0" else None
+        if program is None or program.get("/Subtype") != Name("/CIDFontType0C"):
+            raise ValueError(f"{subtype} program kind not checked")
+        cff = CFFFontSet()
+        cff.decompile(BytesIO(program.read_bytes()), None)
+        top = cff[cff.fontNames[0]]
+        # fontTools names a CID-keyed glyph "cid%05d", except GID 0 (.notdef)
+        names = {int(name[3:]) if hasattr(top, "ROS") else gid: name for gid, name in enumerate(top.charset) if gid}
+        widths = {}
+        for cid in cids & names.keys():
+            charstring, fd = top.CharStrings.getItemAndSelector(names[cid])
+            private = top.FDArray[fd].Private if fd is not None else top.Private
+            extractor = T2WidthExtractor(
+                getattr(private, "Subrs", []), charstring.globalSubrs, private.nominalWidthX, private.defaultWidthX
+            )
+            extractor.execute(charstring)
+            # A font dict matrix is concatenated with the top dict one (CFF spec 5176, FDArray)
+            scale = top.FontMatrix[0]
+            if fd is not None and hasattr(top.FDArray[fd], "FontMatrix"):
+                scale *= top.FDArray[fd].FontMatrix[0]
+            widths[cid] = extractor.width * scale * 1000
+        return widths
+    except (DataDecodingError, TTLibError, KeyError, AttributeError, ValueError, IndexError, EOFError, AssertionError) as exc:
+        raise ValueError(f"unreadable CIDFont program: {exc}") from exc
 
 
 def _extract_metrics(tt: TTFont) -> dict[str, object]:
