@@ -65,8 +65,41 @@ def _convert(tmp_path: Path, source: Path, level: str, **kwargs):
 
 @pytest.mark.parametrize("level", ["1b", "2b"])
 def test_cmyk_operator_with_srgb_intent(tmp_path, level):
+    # Spec change: this used to need Ghostscript; /DefaultCMYK now covers it.
     source = _page(tmp_path / "in.pdf", b"0 0 0 1 k 100 100 200 200 re f")
-    assert _convert(tmp_path, source, level).backend == "ghostscript"
+    assert _convert(tmp_path, source, level, validate=False).backend == "pikepdf"
+
+
+def _cmyk_everywhere(pdf):
+    tint = Dictionary(FunctionType=2, Domain=[0, 1], C0=[0, 0, 0, 0], C1=[1, 0, 0, 0], N=1)
+    shading = Dictionary(
+        ShadingType=2, ColorSpace=Array([Name.Separation, Name("/Spot"), Name.DeviceCMYK, tint]),
+        Coords=[0, 0, 200, 0], Function=Dictionary(FunctionType=2, Domain=[0, 1], C0=[0], C1=[1], N=1),
+    )
+    # No /Resources: the form inherits the page's, ExtGState included.
+    form = _form(
+        pdf,
+        b"/G0 gs 0 1 0 0 K 0 0 m 50 50 l S BI /W 1 /H 1 /CS /CMYK /BPC 8 ID \x00\x00\xff\x00 EI",
+        [0, 0, 50, 50],
+    )
+    pdf.pages[0].obj["/Resources"] = Dictionary(
+        ExtGState=Dictionary(G0=Dictionary(OP=True, op=True, OPM=1)),
+        Pattern=Dictionary(P0=Dictionary(PatternType=2, Shading=shading)),
+        XObject=Dictionary(X0=form),
+    )
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cmyk_in_form_without_resources_shading_pattern_and_overprint(tmp_path, level):
+    source = _page(
+        tmp_path / "in.pdf",
+        b"/Pattern cs /P0 scn 0 0 200 200 re f /X0 Do",
+        build=_cmyk_everywhere,
+    )
+    result = _convert(tmp_path, source, level, validate=False)
+    assert result.backend == "pikepdf"
+    with Pdf.open(result.output_path) as out:
+        assert out.pages[0].Resources.ExtGState.G0.OPM == 0
 
 
 def _transparency_group(pdf):
@@ -184,9 +217,10 @@ def test_embedded_files_are_left_out_below_3b(tmp_path, level, backend, caplog):
     def attach(pdf):
         pdf.attachments["a.txt"] = b"hello"
         pdf.Root["/AF"] = Array([pdf.Root.Names.EmbeddedFiles.Names[1]])
+        if backend == "ghostscript":
+            _outline(pdf, _JS)  # JavaScript routes to the rewrite
 
-    content = b"0.5 g 100 100 200 200 re f" if backend == "pikepdf" else b"0 0 0 1 k 100 100 200 200 re f"
-    source = _page(tmp_path / "in.pdf", content, build=attach)
+    source = _page(tmp_path / "in.pdf", b"0.5 g 100 100 200 200 re f", build=attach)
     assert _convert(tmp_path, source, level).backend == backend
     assert "a.txt" in caplog.text  # the user is told which file is gone
     with Pdf.open(tmp_path / f"out-{level}.pdf") as pdf:
@@ -251,7 +285,8 @@ def test_non_ascii_input_temp_dir_and_icc_paths(tmp_path, monkeypatch):
     monkeypatch.setattr("tempfile.tempdir", str(temp))  # PDFA_def.ps and ICC copy land here
     icc = folder / "profilo città é.icc"
     icc.write_bytes(read_icc_profile(Path(str(files("pdf2pdfa").joinpath("data/sRGB.icc.b64")))).data)
-    source = _page(folder / "città é.pdf", b"0 0 0 1 k 100 100 200 200 re f")
+    # JavaScript routes to Ghostscript, which reads the ICC and temp paths.
+    source = _page(folder / "città é.pdf", b"0.5 g 100 100 200 200 re f", build=lambda pdf: _outline(pdf, _JS))
     output = folder / "uscita é.pdf"
     result = Converter(level="2b").convert(source, output, icc_profile=icc)
     assert result.backend == "ghostscript"

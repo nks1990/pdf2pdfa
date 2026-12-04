@@ -31,7 +31,7 @@ from .fidelity import (
     FidelityUnavailableError,
     VisualFidelityChecker,
 )
-from .icc import DEFAULT_ICC_PROFILE, read_output_intent_profile
+from .icc import DEFAULT_ICC_PROFILE
 from .model import PreflightReport
 from .preflight import analyze_pdf
 from .profiles import get_policy
@@ -85,13 +85,7 @@ _UNREPAIRABLE = {
     "broken_font_program",
 }
 
-_ICC_DEVICE_FAMILY = {"RGB ": "/DeviceRGB", "CMYK": "/DeviceCMYK", "GRAY": "/DeviceGray"}
-
-
-def _requires_full_rewrite(
-    report: PreflightReport, *, output_intent_family: str | None = "/DeviceRGB"
-) -> bool:
-    """*output_intent_family* defaults to that of the bundled sRGB OutputIntent."""
+def _requires_full_rewrite(report: PreflightReport) -> bool:
     repair_codes = {
         "javascript",
         "forbidden_actions",
@@ -99,12 +93,6 @@ def _requires_full_rewrite(
         "digital_signature",
     }
     if any(issue.code in repair_codes for issue in report.issues):
-        return True
-    # PDF/A (19005-1 6.2.3.3, checked with veraPDF): a device colour space is
-    # only allowed when the OutputIntent has the same family; DeviceGray is
-    # allowed with any OutputIntent.
-    allowed = {output_intent_family, "/DeviceGray"}
-    if set(report.features.get("content_device_colors") or ()) - allowed:
         return True
     if int(report.features.get("type0_fonts", 0) or 0) > 0:
         return True
@@ -233,9 +221,6 @@ class ConversionOrchestrator:
         )
         output_path.parent.mkdir(parents=True, exist_ok=True)
         icc_profile = icc_profile or DEFAULT_ICC_PROFILE
-        output_intent_family = _ICC_DEVICE_FAMILY.get(
-            read_output_intent_profile(str(icc_profile)).color_space
-        )
 
         report = analyze_pdf(
             input_path,
@@ -285,9 +270,7 @@ class ConversionOrchestrator:
                 f"Input cannot be made PDF/A-{policy.level} compliant: {' '.join(refused)}"
             )
 
-        rewrite_required = _requires_full_rewrite(
-            report, output_intent_family=output_intent_family
-        )
+        rewrite_required = _requires_full_rewrite(report)
         if self.backend == "pikepdf" and rewrite_required:
             raise ConversionError(
                 "Preflight found features that cannot be repaired safely by the pikepdf fast path"

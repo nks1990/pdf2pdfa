@@ -183,3 +183,40 @@ def test_hidden_annotation_is_refused(tmp_path, level, flag):
         _annots(pdf, dict(Subtype=Name.Square, F=4 | flag, AP=_appearance(pdf)))
 
     _refused(tmp_path, _source(tmp_path / "in.pdf", build), level, "Hidden or NoView")
+
+
+# --- 5. document XMP (19005-1 6.7.9, 19005-2 6.6.2.3.1) ----------------------------------
+
+# doc27's offending properties: not predefined (pdf:Trapped, xmpMM:OriginalDocumentID,
+# a foreign schema) or predefined with a structure type (xmpMM:DerivedFrom, xmpMM:History).
+_XMP = b"""<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+ xmlns:pdf="http://ns.adobe.com/pdf/1.3/" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+ xmlns:stRef="http://ns.adobe.com/xap/1.0/sType/ResourceRef#" xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#"
+ xmlns:fs="http://www.extensis.com/meta/FontSense/" pdf:Trapped="False" fs:slug="x">
+ <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Kept title</rdf:li></rdf:Alt></dc:title>
+ <dc:creator><rdf:Seq><rdf:li>Ann Author</rdf:li></rdf:Seq></dc:creator>
+ <xmp:CreateDate>2020-05-06T07:08:09+02:00</xmp:CreateDate>
+ <xmpMM:DocumentID>uuid:doc</xmpMM:DocumentID>
+ <xmpMM:OriginalDocumentID>uuid:original</xmpMM:OriginalDocumentID>
+ <xmpMM:DerivedFrom rdf:parseType="Resource"><stRef:instanceID>uuid:from</stRef:instanceID></xmpMM:DerivedFrom>
+ <xmpMM:History><rdf:Seq><rdf:li rdf:parseType="Resource"><stEvt:action>saved</stEvt:action></rdf:li></rdf:Seq></xmpMM:History>
+</rdf:Description></rdf:RDF></x:xmpmeta>"""
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_xmp_properties_not_predefined_with_their_type_are_dropped(tmp_path, level):
+    def build(pdf):
+        pdf.Root["/Metadata"] = pdf.make_stream(_XMP, Type=Name.Metadata, Subtype=Name.XML)
+
+    output = tmp_path / "out.pdf"
+    result = Converter(level=level, validate=False).convert(_source(tmp_path / "in.pdf", build), output)
+    assert result.backend == "pikepdf"
+    verdict = VeraPDFValidator().validate(output, level)
+    assert verdict.compliant, verdict.failed_rules
+    with Pdf.open(output) as pdf:
+        md = pdf.open_metadata()
+        assert (md["dc:title"], md["dc:creator"]) == ("Kept title", ["Ann Author"])
+        assert (md["xmp:CreateDate"], md["xmpMM:DocumentID"]) == ("2020-05-06T07:08:09+02:00", "uuid:doc")
+        for dropped in ("pdf:Trapped", "xmpMM:OriginalDocumentID", "xmpMM:DerivedFrom", "xmpMM:History"):
+            assert dropped not in md

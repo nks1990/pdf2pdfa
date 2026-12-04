@@ -7,6 +7,7 @@ import logging
 import mimetypes
 from pathlib import Path
 import re
+from xml.etree import ElementTree as ET
 
 import pikepdf
 from pikepdf import Array, Dictionary, Name, ObjectStreamMode, Pdf, String
@@ -24,29 +25,231 @@ logger = logging.getLogger(__name__)
 # which would make the stamped MIME type depend on the machine.
 _MIME_TYPES = mimetypes.MimeTypes()
 _MIME_PATTERN = re.compile(r"[-\w+.]+/[-\w+.]+")  # veraPDF 6.8-1
-# XMP namespaces veraPDF 1.26 treats as predefined (19005-1 6.7.2.2, 19005-2 6.6.2.3);
-# aux, crs and xmpDM measured as accepted at 2b but not at 1b.
-_XMP_PREDEFINED_1 = frozenset({
-    "http://purl.org/dc/elements/1.1/",
-    "http://ns.adobe.com/xap/1.0/",
-    "http://ns.adobe.com/xap/1.0/rights/",
-    "http://ns.adobe.com/xap/1.0/mm/",
-    "http://ns.adobe.com/xap/1.0/bj/",
-    "http://ns.adobe.com/xap/1.0/t/pg/",
-    "http://ns.adobe.com/pdf/1.3/",
-    "http://ns.adobe.com/photoshop/1.0/",
-    "http://ns.adobe.com/tiff/1.0/",
-    "http://ns.adobe.com/exif/1.0/",
-    "http://www.aiim.org/pdfa/ns/id/",
-    "http://www.aiim.org/pdfa/ns/extension/",
-})
-_XMP_PREDEFINED_2 = _XMP_PREDEFINED_1 | {
-    "http://ns.adobe.com/exif/1.0/aux/",
-    "http://ns.adobe.com/camera-raw-settings/1.0/",
-    "http://ns.adobe.com/xmp/1.0/DynamicMedia/",
+# The PDF/A predefined XMP properties and their value types, copied from veraPDF 1.26.5
+# (bin/greenfield-apps-1.26.5.jar): the org.verapdf.model.tools.xmp.XMPConstants arrays that
+# SchemasDefinitionCreator.createBasicSchemasDefinition (common) and
+# createPredefinedPDFA_1/_2_3SchemasDefinition (per part) register. A type starting with "^"
+# is a restricted field's own pattern. Properties whose type _xmp_value_ok cannot check
+# (structures, GPS coordinates, closed seq choices) are left out, so they are dropped.
+_XMP_COMMON = {
+    "http://www.aiim.org/pdfa/ns/id/": {
+        "part": "integer", "amd": "text",
+    },
+    "http://purl.org/dc/elements/1.1/": {
+        "contributor": "bag propername", "coverage": "text", "creator": "seq propername",
+        "date": "seq date", "description": "lang alt", "format": "mimetype", "identifier": "text",
+        "language": "bag locale", "publisher": "bag propername", "relation": "bag text",
+        "rights": "lang alt", "source": "text", "subject": "bag text", "title": "lang alt",
+        "type": "bag text",
+    },
+    "http://ns.adobe.com/xap/1.0/": {
+        "Advisory": "bag text", "BaseURL": "url", "CreateDate": "date", "CreatorTool": "agentname",
+        "Identifier": "bag text", "MetadataDate": "date", "ModifyDate": "date", "Nickname": "text",
+    },
+    "http://ns.adobe.com/xap/1.0/rights/": {
+        "Certificate": "url", "Marked": "boolean", "Owner": "bag propername",
+        "UsageTerms": "lang alt", "WebStatement": "url",
+    },
+    "http://ns.adobe.com/xap/1.0/mm/": {
+        "DocumentID": "uri", "InstanceID": "uri", "Manager": "agentname", "ManageTo": "uri",
+        "ManageUI": "uri", "ManagerVariant": "text", "RenditionClass": "renditionclass",
+        "RenditionParams": "text", "VersionID": "text", "LastURL": "url", "SaveID": "integer",
+    },
+    "http://ns.adobe.com/xap/1.0/t/pg/": {
+        "NPages": "integer",
+    },
+    "http://ns.adobe.com/pdf/1.3/": {
+        "Keywords": "text", "PDFVersion": "text", "Producer": "agentname",
+    },
+    "http://ns.adobe.com/photoshop/1.0/": {
+        "AuthorsPosition": "text", "CaptionWriter": "propername", "Category": "text",
+        "City": "text", "Country": "text", "Credit": "text", "DateCreated": "date",
+        "Headline": "text", "Instructions": "text", "Source": "text", "State": "text",
+        "TransmissionReference": "text", "Urgency": "integer",
+    },
+    "http://ns.adobe.com/tiff/1.0/": {
+        "ImageWidth": "integer", "ImageLength": "integer", "BitsPerSample": "seq integer",
+        "SamplesPerPixel": "integer", "XResolution": "rational", "YResolution": "rational",
+        "TransferFunction": "seq integer", "WhitePoint": "seq rational",
+        "PrimaryChromaticities": "seq rational", "YCbCrCoefficients": "seq rational",
+        "ReferenceBlackWhite": "seq rational", "DateTime": "date", "ImageDescription": "lang alt",
+        "Make": "propername", "Model": "propername", "Software": "agentname",
+        "Artist": "propername", "Copyright": "lang alt", "Compression": "^[16]$",
+        "PhotometricInterpretation": "^[26]$", "Orientation": "^[1-8]$",
+        "PlanarConfiguration": "^[12]$", "YCbCrPositioning": "^[12]$", "ResolutionUnit": "^[23]$",
+    },
+    "http://ns.adobe.com/exif/1.0/": {
+        "CompressedBitsPerPixel": "rational", "PixelXDimension": "integer",
+        "PixelYDimension": "integer", "UserComment": "lang alt", "RelatedSoundFile": "text",
+        "DateTimeOriginal": "date", "DateTimeDigitized": "date", "ExposureTime": "rational",
+        "FNumber": "rational", "SpectralSensitivity": "text", "ISOSpeedRatings": "seq integer",
+        "ShutterSpeedValue": "rational", "ApertureValue": "rational",
+        "BrightnessValue": "rational", "ExposureBiasValue": "rational",
+        "MaxApertureValue": "rational", "SubjectDistance": "rational", "FocalLength": "rational",
+        "SubjectArea": "seq integer", "FlashEnergy": "rational",
+        "FocalPlaneXResolution": "rational", "FocalPlaneYResolution": "rational",
+        "SubjectLocation": "seq integer", "ExposureIndex": "rational",
+        "DigitalZoomRatio": "rational", "FocalLengthIn35mmFilm": "integer",
+        "ImageUniqueID": "text", "GPSVersionID": "text", "GPSAltitude": "rational",
+        "GPSTimeStamp": "date", "GPSSatellites": "text", "GPSDOP": "rational",
+        "GPSSpeed": "rational", "GPSTrack": "rational", "GPSImgDirection": "rational",
+        "GPSMapDatum": "text", "GPSDestBearing": "rational", "GPSDestDistance": "rational",
+        "GPSProcessingMethod": "text", "GPSAreaInformation": "text", "ExposureProgram": "^[0-8]$",
+        "MeteringMode": "^([0-6]|255)$", "FocalPlaneResolutionUnit": "^[23]$",
+        "SensingMethod": "^[1-8]$", "FileSource": "^3$", "SceneType": "^1$",
+        "CustomRendered": "^[01]$", "ExposureMode": "^[0-2]$", "WhiteBalance": "^[01]$",
+        "SceneCaptureType": "^[0-3]$", "GainControl": "^[0-4]$", "Contrast": "^[0-2]$",
+        "Saturation": "^[0-2]$", "Sharpness": "^[0-2]$", "SubjectDistanceRange": "^[0-3]$",
+        "GPSAltitudeRef": "^[01]$", "GPSStatus": "^[AV]$", "GPSSpeedRef": "^[KMN]$",
+        "GPSTrackRef": "^[TM]$", "GPSImgDirectionRef": "^[TM]$", "GPSDestBearingRef": "^[TM]$",
+        "GPSDestDistanceRef": "^[KMN]$", "GPSDifferential": "^[01]$",
+    },
 }
+_XMP_ONLY_1 = {
+    "http://ns.adobe.com/photoshop/1.0/": {
+        "SupplementalCategories": "text",
+    },
+    "http://ns.adobe.com/exif/1.0/": {
+        "MakerNote": "text", "ExifVersion": "^0210$", "FlashpixVersion": "^0100$",
+        "ColorSpace": "^1|-32786$", "LightSource": "^[0-3]|1[7-9]|2[0-2]|255$",
+        "GPSMeasureMode": "^[23]$",
+    },
+    "http://www.aiim.org/pdfa/ns/id/": {
+        "conformance": "^[AB]$",
+    },
+}
+_XMP_ONLY_2 = {
+    "http://www.aiim.org/pdfa/ns/id/": {
+        "corr": "text", "conformance": "^[AUB]$",
+    },
+    "http://ns.adobe.com/xap/1.0/": {
+        "Label": "text", "Rating": "real",
+    },
+    "http://ns.adobe.com/xap/1.0/t/pg/": {
+        "PlateNames": "seq text",
+    },
+    "http://ns.adobe.com/xmp/1.0/DynamicMedia/": {
+        "videoFrameRate": "text", "videoPixelAspectRatio": "rational",
+        "videoAlphaUnityIsTransparent": "boolean", "videoCompressor": "text",
+        "audioSampleRate": "integer", "audioCompressor": "text", "speakerPlacement": "text",
+        "fileDataRate": "rational", "tapeName": "text", "altTapeName": "text", "scene": "text",
+        "shotName": "text", "shotDate": "date", "shotLocation": "text", "logComment": "text",
+        "absPeakAudioFilePath": "uri", "relativePeakAudioFilePath": "uri", "videoModDate": "date",
+        "audioModDate": "date", "metadataModDate": "date", "artist": "text", "album": "text",
+        "trackNumber": "integer", "genre": "text", "copyright": "text", "releaseDate": "date",
+        "composer": "text", "engineer": "text", "tempo": "real", "instrument": "text",
+        "loop": "boolean", "numberOfBeats": "real",
+        "videoPixelDepth": "^(8Int|16Int|32Int|32Float)$",
+        "videoColorSpace": "^(sRGB|CCIR-601|CCIR-709)$",
+        "videoAlphaMode": "^(straight|pre-multiplied)$",
+        "videoFieldOrder": "^(Upper|Lower|Progressive)$",
+        "pullDown": "^(WSSW|SSWWW|SWWWS|WWWSS|WWSSW)(_24p)?$",
+        "audioSampleType": "^(8Int|16Int|32Int|32Float)$",
+        "audioChannelType": "^(Mono|Stereo|5\\.1|7\\.1)$", "key": "^([ACDFG]#?|[BE])$",
+        "stretchMode": "^(Fixed length|Time-Scale|Resample|Beat Splice|Hybrid)$",
+        "timeSignature": "^([2-57]/4|[69]/8|12/8|other)$",
+        "scaleType": "^(Major|Minor|Both|Neither)$",
+    },
+    "http://ns.adobe.com/photoshop/1.0/": {
+        "SupplementalCategories": "bag text",
+    },
+    "http://ns.adobe.com/camera-raw-settings/1.0/": {
+        "AutoBrightness": "boolean", "AutoContrast": "boolean", "AutoExposure": "boolean",
+        "AutoShadows": "boolean", "BlueHue": "integer", "BlueSaturation": "integer",
+        "Brightness": "integer", "CameraProfile": "text", "ChromaticAberrationB": "integer",
+        "ChromaticAberrationR": "integer", "ColorNoiseReduction": "integer", "Contrast": "integer",
+        "CropTop": "real", "CropLeft": "real", "CropBottom": "real", "CropRight": "real",
+        "CropAngle": "real", "CropWidth": "real", "CropHeight": "real", "CropUnits": "integer",
+        "Exposure": "real", "GreenHue": "integer", "GreenSaturation": "integer",
+        "HasCrop": "boolean", "HasSettings": "boolean", "LuminanceSmoothing": "integer",
+        "RawFileName": "text", "RedHue": "integer", "RedSaturation": "integer",
+        "Saturation": "integer", "Shadows": "integer", "ShadowTint": "integer",
+        "Sharpness": "integer", "Temperature": "integer", "Tint": "integer",
+        "ToneCurveName": "text", "Version": "text", "VignetteAmount": "integer",
+        "VignetteMidpoint": "integer",
+        "WhiteBalance": "^(As Shot|Auto|Daylight|Cloudy|Shade|Tungsten|Fluorescent|Flash|Custom)$",
+    },
+    "http://ns.adobe.com/exif/1.0/": {
+        "ExifVersion": "text", "FlashpixVersion": "text", "GPSMeasureMode": "text",
+        "ColorSpace": "^1|65535$", "LightSource": "^[0-4]|9|1[0-5]|1[7-9]|2[0-4]|255$",
+    },
+    "http://ns.adobe.com/exif/1.0/aux/": {
+        "Lens": "text", "SerialNumber": "text",
+    },
+}
+_XMP_PREDEFINED_1 = {
+    f"{{{ns}}}{name}": kind
+    for table in (_XMP_COMMON, _XMP_ONLY_1) for ns, props in table.items() for name, kind in props.items()
+}
+_XMP_PREDEFINED_2 = {
+    f"{{{ns}}}{name}": kind
+    for table in (_XMP_COMMON, _XMP_ONLY_2) for ns, props in table.items() for name, kind in props.items()
+}
+# veraPDF SimpleTypeValidator patterns; the other simple types accept any simple value.
+_XMP_PATTERNS = {
+    "boolean": re.compile(r"^True$|^False$"),
+    "integer": re.compile(r"^[+-]?\d+$", re.ASCII),
+    "real": re.compile(r"^[+-]?\d+\.?\d*|[+-]?\d*\.?\d+$", re.ASCII),
+    "mimetype": re.compile(r"^[-\w+\.]+/[-\w+\.]+$", re.ASCII),
+    # veraPDF parses dates with XMPDateTimeFactory.createFromISO; this is a subset of it.
+    "date": re.compile(
+        r"\d{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01])"
+        r"(T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)?)?)?)?",
+        re.ASCII,
+    ),
+}
+_RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+_XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+_PDFA_EXTENSION = "http://www.aiim.org/pdfa/ns/extension/"
 # 19005-1 6.7.8 fixes the extension-schema prefixes, so a textual match is exact.
 _DECLARED_NAMESPACE = re.compile(rb'pdfaSchema:namespaceURI(?:>|=")([^<"]+)')
+
+
+def _xmp_value_ok(value: ET.Element | str, kind: str) -> bool:
+    """Whether a property value (element, or attribute text) has the predefined type.
+
+    Mirrors veraPDF's validators: a simple type needs a simple value matching its
+    pattern; bag/seq/alt need that rdf container with items of the item type; a
+    language alternative is an rdf:Alt whose items all carry xml:lang.
+    """
+    if isinstance(value, ET.Element):
+        if kind.startswith("^") or " " not in kind:
+            if len(value) or value.get(_RDF + "resource") is not None or value.get(_RDF + "parseType") is not None:
+                return False  # an array or structure, not a simple value
+            value = value.text or ""
+        else:
+            array, _, item_kind = kind.partition(" ")
+            container = value[0] if len(value) == 1 else None
+            if container is None or container.tag != _RDF + ("Alt" if array in ("alt", "lang") else array.capitalize()):
+                return False
+            return all(
+                item.tag == _RDF + "li"
+                and (item.get(_XML_LANG) is not None if array == "lang" else True)
+                and _xmp_value_ok(item, "text" if array == "lang" else item_kind)
+                for item in container
+            )
+    elif " " in kind and not kind.startswith("^"):
+        return False  # an attribute holds only a simple value
+    pattern = re.compile(kind, re.ASCII) if kind.startswith("^") else _XMP_PATTERNS.get(kind)
+    return pattern is None or pattern.fullmatch(value) is not None
+
+
+def _xmp_properties_to_drop(xmp: str, predefined: dict[str, str], declared: set[str]) -> set[str]:
+    """Top-level XMP properties neither predefined with a valid value nor declared."""
+    undeclared = set()
+    for rdf in ET.fromstring(xmp).iter(_RDF + "RDF"):
+        for description in rdf.findall(_RDF + "Description"):
+            properties = [*description.attrib.items(), *((child.tag, child) for child in description)]
+            for name, value in properties:
+                namespace = name[1:].partition("}")[0] if name.startswith("{") else ""
+                if namespace in ("", _RDF[1:-1], _XML_LANG[1:].partition("}")[0], _PDFA_EXTENSION):
+                    continue  # RDF/XML syntax and the extension schemas themselves
+                if namespace in declared:
+                    continue  # veraPDF checks it against the document's own extension schema
+                kind = predefined.get(name)
+                if kind is None or not _xmp_value_ok(value, kind):
+                    undeclared.add(name)
+    return undeclared
 
 
 def _repair_annotation_flags(pdf: Pdf, level: str) -> None:
@@ -326,7 +529,6 @@ class PikePDFBackend:
                     metadata.read_bytes() if isinstance(metadata, pikepdf.Stream) else b""
                 )
             }
-            allowed = (_XMP_PREDEFINED_1 if level[0] == "1" else _XMP_PREDEFINED_2) | declared
             for obj in pdf.objects:
                 # veraPDF checks every metadata stream against the XMP schemas; one of
                 # an image (Illustrator xmpMM:History) failed. Not drawn, so not kept.
@@ -339,11 +541,14 @@ class PikePDFBackend:
             # XMP counterpart, so every Info value to keep must be in XMP.
             # set_pikepdf_as_editor=False: our Producer/MetadataDate must stick.
             with pdf.open_metadata(set_pikepdf_as_editor=False) as md:
-                for key in list(md):
-                    if key[1:].partition("}")[0] not in allowed:
-                        # 19005-1 6.7.9: an undeclared schema fails; Ghostscript drops it too.
-                        logger.warning("Dropping XMP property %s: no PDF/A extension schema", key)
-                        del md[key]
+                predefined = _XMP_PREDEFINED_1 if level[0] == "1" else _XMP_PREDEFINED_2
+                for key in sorted(_xmp_properties_to_drop(str(md), predefined, declared)):
+                    # 19005-1 6.7.9 / 19005-2 6.6.2.3.1: a property must be predefined with
+                    # its value type, or declared by an extension schema.
+                    logger.warning(
+                        "Dropping XMP property %s: not predefined with this value type, no extension schema", key
+                    )
+                    del md[key]
                 md["pdfaid:part"] = level[0]
                 md["pdfaid:conformance"] = level[1].upper()
                 md["dc:format"] = "application/pdf"

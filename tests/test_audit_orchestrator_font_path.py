@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from pikepdf import Pdf
+from pikepdf import Dictionary, Name, Pdf, String
 
 from pdf2pdfa.backends import BackendResult, ConversionBackendError
 from pdf2pdfa.orchestrator import ConversionError, ConversionOrchestrator
@@ -36,10 +36,12 @@ class _FailingFast:
         raise ConversionBackendError("simulated fast-path failure")
 
 
-def _pdf(path: Path, content: bytes = b"") -> Path:
+def _pdf(path: Path, content: bytes = b"", open_action: Dictionary | None = None) -> Path:
     pdf = Pdf.new()
     pdf.add_blank_page()
     pdf.pages[0].obj["/Contents"] = pdf.make_stream(content)
+    if open_action is not None:
+        pdf.Root["/OpenAction"] = open_action
     pdf.save(path)
     return path
 
@@ -76,8 +78,9 @@ def test_explicit_ghostscript_with_font_is_refused(tmp_path, font):
 
 
 def test_auto_routing_to_full_rewrite_with_font_is_refused(tmp_path, font):
-    # DeviceCMYK content with the default sRGB OutputIntent requires the rewrite.
-    source = _pdf(tmp_path / "in.pdf", b"0 0 0 1 k 0 0 10 10 re f")
+    # JavaScript requires the rewrite.
+    js = Dictionary(S=Name.JavaScript, JS=String("app.alert(1)"))
+    source = _pdf(tmp_path / "in.pdf", b"0 0 10 10 re f", open_action=js)
     orchestrator, full = _orchestrator("auto")
     with pytest.raises(ConversionError, match="font_path"):
         orchestrator.convert(source, tmp_path / "out.pdf", font_path=font)
