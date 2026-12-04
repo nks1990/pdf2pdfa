@@ -294,13 +294,27 @@ def test_cidfont_without_type_keeps_its_program(tmp_path, level):
     [
         ("2b", "/ABCDEF+ArialMT", "pikepdf"),  # the wrong /CIDSet is removed
         ("1b", "/ArialMT", "pikepdf"),  # 19005-1 6.3.5 asks a /CIDSet of subsets only
-        ("1b", "/ABCDEF+ArialMT", "ghostscript"),
     ],
 )
 def test_embedded_type0_font_takes_the_fast_path_when_it_can_keep_it(tmp_path, level, base_font, backend):
     # Spec change: an embedded Type0 font used to send every file to Ghostscript.
     source = arial_type0_pdf(tmp_path / "in.pdf", base_font=base_font, cid_set=b"\x80")
     assert _convert(tmp_path, source, level, validate=False).backend == backend
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+def test_identity_mapped_subset_gets_a_cidset_of_every_glyph_on_the_fast_path_at_1b(tmp_path):
+    # Spec change: such a subset went to Ghostscript at 1b. pdf.js issue9940: strict 13.0 there, 0 failures now.
+    from fontTools.ttLib import TTFont
+
+    source = arial_type0_pdf(tmp_path / "in.pdf", base_font="/ABCDEF+ArialMT", cid_set=b"\x80")
+    assert _convert(tmp_path, source, "1b", validate=False).backend == "pikepdf"
+    count = TTFont(str(ARIAL))["maxp"].numGlyphs
+    with Pdf.open(tmp_path / "out-1b.pdf") as pdf:
+        (font,) = pdf.pages[0].Resources.Font.values()
+        cid_set = font.DescendantFonts[0].FontDescriptor.CIDSet.read_bytes()
+    assert len(cid_set) == math.ceil(count / 8)
+    assert sum(bin(byte).count("1") for byte in cid_set) == count
 
 
 @pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
@@ -317,7 +331,8 @@ def test_truetype_tables_declared_one_byte_long_keep_the_font_embedded(tmp_path,
                 data[record + 12:record + 16] = (int.from_bytes(data[record + 12:record + 16], "big") + 1).to_bytes(4, "big")
         program.write(bytes(data))
         pdf.save(source)
-    assert _convert(tmp_path, source, level, validate=False).backend == backend
+    # Forced: at 1b this subset now takes the fast path too; a forced pikepdf still refuses a rewrite preflight asks for.
+    assert _convert(tmp_path, source, level, validate=False, backend=backend).backend == backend
 
 
 @pytest.mark.parametrize("level", ["1b", "2b"])

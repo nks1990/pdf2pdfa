@@ -73,7 +73,6 @@ def test_names_pdfa_forbids_need_a_full_rewrite(tmp_path, name, levels):
         ("2b", {}, 0),
         ("1b", {}, 0),
         ("2b", {"base_font": "/ABCDEF+ArialMT"}, 0),
-        ("1b", {"base_font": "/ABCDEF+ArialMT"}, 1),  # 19005-1 6.3.5: a subset needs a CIDSet
         ("2b", {"widths": False}, 1),  # /DW 1000 against the program widths
         ("2b", {"cid_to_gid": False}, 1),
         ("2b", {"cids": [0, 43]}, 1),  # CID 0 is .notdef
@@ -84,3 +83,16 @@ def test_type0_font_the_fast_path_cannot_keep_is_a_font_defect(tmp_path, level, 
     report = analyze_pdf(arial_type0_pdf(tmp_path / "in.pdf", **kwargs), level)
     assert report.features["type0_fonts"] == 1
     assert report.features["font_defects"] == defects
+
+
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize(("identity_map", "defects"), [(True, 0), (False, 1)])
+def test_1b_subset_is_kept_only_when_its_cidset_follows_from_the_program(tmp_path, identity_map, defects):
+    # Spec change: every 1b subset was a defect. With /CIDToGIDMap /Identity the fast path writes its /CIDSet.
+    source = arial_type0_pdf(tmp_path / "in.pdf", base_font="/ABCDEF+ArialMT")
+    if not identity_map:
+        with pikepdf.Pdf.open(source, allow_overwriting_input=True) as pdf:
+            descendant = pdf.pages[0].Resources.Font.F1.DescendantFonts[0]
+            descendant.CIDToGIDMap = pdf.make_stream(b"".join(gid.to_bytes(2, "big") for gid in range(4000)))
+            pdf.save(source)
+    assert analyze_pdf(source, "1b").features["font_defects"] == defects

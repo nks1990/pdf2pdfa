@@ -497,6 +497,30 @@ def _remove_cid_sets(pdf: Pdf) -> None:
             del obj["/CIDSet"]
 
 
+def _write_cid_sets(pdf: Pdf) -> None:
+    """19005-1 6.3.5: give each CIDFontType2 with /CIDToGIDMap /Identity a /CIDSet of every CID its program has.
+
+    With the identity map CID n is glyph n, so the program has CIDs 0 to numGlyphs - 1. veraPDF 1.26.5
+    accepted this set at 2b (6.2.11.4.2) and rejected a producer's set of only the CIDs shown (pdf.js issue9940).
+    """
+    for obj in pdf.objects:
+        descriptor = obj.get("/FontDescriptor") if isinstance(obj, Dictionary) else None
+        if (obj.get("/Subtype") if isinstance(obj, Dictionary) else None) != Name.CIDFontType2 \
+                or obj.get("/CIDToGIDMap") != Name.Identity or not isinstance(descriptor, Dictionary) \
+                or not isinstance(descriptor.get("/FontFile2"), pikepdf.Stream):
+            continue
+        data = descriptor.FontFile2.read_bytes()
+        records = [data[at:at + 16] for at in range(12, 12 + 16 * int.from_bytes(data[4:6], "big"), 16)]
+        maxp = next((int.from_bytes(r[8:12], "big") for r in records if r[:4] == b"maxp"), None)
+        if maxp is None or len(data) < maxp + 6:
+            continue  # no glyph count to list; preflight sends a shown font like this to Ghostscript
+        count = int.from_bytes(data[maxp + 4:maxp + 6], "big")
+        bits = bytearray(b"\xff" * ((count + 7) // 8))
+        if count % 8:
+            bits[-1] = 0xFF << (8 - count % 8) & 0xFF
+        descriptor.CIDSet = pdf.make_stream(bytes(bits))
+
+
 def _repair_cid_font_type(pdf: Pdf) -> None:
     """Add the required /Type /Font to CIDFonts (PDF 32000 9.7.4).
 
@@ -573,6 +597,8 @@ class PikePDFBackend:
             output_intent_profile = embed_icc_profile(pdf, profile)
             normalize_resource_color_spaces(pdf, output_intent_profile=output_intent_profile)
             repair_pdfa_objects(pdf, level)
+            if level[0] == "1":
+                _write_cid_sets(pdf)  # Ghostscript writes its own
 
             info = pdf.docinfo or Dictionary()
             title = str(info.get(Name.Title, ""))

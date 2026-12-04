@@ -465,7 +465,8 @@ def _type0_defect(font: Any, cids: set[int], level: str) -> str | None:
     It keeps only an embedded Identity-H font that passes what veraPDF 1.26 checks
     (19005-2 6.2.11, 19005-1 6.3): /Type /Font, a /CIDToGIDMap for CIDFontType2, a
     program it reads, a glyph other than .notdef for every CID shown, program and
-    dictionary widths within 1 unit, and at 1b no subset and no /W array over 8191 elements.
+    dictionary widths within 1 unit, and at 1b no /W array over 8191 elements and no subset
+    other than a CIDFontType2 with /CIDToGIDMap /Identity.
     """
     descendants = font.get("/DescendantFonts")
     if _name(font.get("/Encoding")) != "/Identity-H" or not isinstance(descendants, pikepdf.Array) or len(descendants) != 1:
@@ -476,7 +477,9 @@ def _type0_defect(font: Any, cids: set[int], level: str) -> str | None:
     if _name(descendant.get("/Subtype")) == "/CIDFontType2" and "/CIDToGIDMap" not in descendant:
         return "no /CIDToGIDMap"
     names = (descendant.get("/BaseFont"), (descendant.get("/FontDescriptor") or {}).get("/FontName"))
-    if level == "1b" and any(isinstance(n, pikepdf.Name) and re.match(rb"/[A-Z]{6}\+", n.unparse()) for n in names):
+    # With /CIDToGIDMap /Identity the fast path writes the /CIDSet from the program's glyph count.
+    identity_map = _name(descendant.get("/Subtype")) == "/CIDFontType2" and _name(descendant.get("/CIDToGIDMap")) == "/Identity"
+    if level == "1b" and not identity_map and any(isinstance(n, pikepdf.Name) and re.match(rb"/[A-Z]{6}\+", n.unparse()) for n in names):
         return "a subset, whose /CIDSet (19005-1 6.3.5) the fast path does not compute"
     try:
         program = cid_widths(descendant, cids)
