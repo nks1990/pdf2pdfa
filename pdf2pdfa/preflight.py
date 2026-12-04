@@ -74,14 +74,14 @@ _ANNOT_SUBTYPES_2 = _ANNOT_SUBTYPES_1 | {
 }
 
 
-def _collect_device_names(color_space: Any, found: set[str]) -> None:
+def collect_device_names(color_space: Any, found: set[str]) -> None:
     """Add every device family named anywhere inside an array colour space."""
     if isinstance(color_space, pikepdf.Name):
         if str(color_space) in _DEVICE_COLOR_SPACES:
             found.add(str(color_space))
     elif isinstance(color_space, pikepdf.Array):
         for item in color_space:
-            _collect_device_names(item, found)
+            collect_device_names(item, found)
 
 
 def _optional_content_hides(pdf: Pdf) -> bool:
@@ -104,13 +104,23 @@ def _optional_content_hides(pdf: Pdf) -> bool:
     )
 
 
+def note_device_color(operands: list[Any], op: str, found: set[str]) -> None:
+    """Add the device family content operator *op* paints in, if any."""
+    if op in _DEVICE_COLOR_OPERATORS:
+        found.add(_DEVICE_COLOR_OPERATORS[op])
+    elif op in ("cs", "CS") and operands:
+        collect_device_names(operands[0], found)
+    elif op == "INLINE IMAGE":
+        collect_device_names(operands[0].obj.get("/ColorSpace"), found)
+
+
 def _scan_content(owner: Any, state: dict[str, Any], resources: Any) -> None:
     """Record device colour, interpolated inline images and the codes each font shows."""
-    found = state["content_device_colors"]
     fonts = resources.get("/Font") if isinstance(resources, pikepdf.Dictionary) else None
     font, mode, saved = None, 0, []  # Tf and Tr are graphics state: q/Q save them
     for operands, operator in pikepdf.parse_content_stream(owner):
         op = str(operator)
+        note_device_color(operands, op, state["content_device_colors"])
         if op == "q":
             saved.append((font, mode))
         elif op == "Q" and saved:
@@ -126,13 +136,8 @@ def _scan_content(owner: Any, state: dict[str, Any], resources: Any) -> None:
             for item in strings:
                 if isinstance(item, pikepdf.String):
                     codes.update(bytes(item))
-        elif op in _DEVICE_COLOR_OPERATORS:
-            found.add(_DEVICE_COLOR_OPERATORS[op])
-        elif op in ("cs", "CS") and operands:
-            _collect_device_names(operands[0], found)
         elif op == "INLINE IMAGE":
             image = operands[0].obj
-            _collect_device_names(image.get("/ColorSpace"), found)
             # pikepdf 10.3 expands the abbreviated key /I to /Indexed.
             if image.get("/Interpolate") or image.get("/I") or image.get("/Indexed"):
                 state["inline_interpolate"] = True
@@ -407,14 +412,14 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
                 state["font_names"].add(base)
 
     def note_color_space(value: Any) -> None:
-        # A bare device name is retagged with an ICC profile by the fast path;
-        # a device base/alternate inside an array colour space is not.
+        # A bare device name is a resource; a device base/alternate inside an
+        # array colour space is reported with the device colour content paints.
         value_name = _name(value)
         if value_name in _DEVICE_COLOR_SPACES:
             state["device_color_spaces"][value_name] += 1
         elif isinstance(value, pikepdf.Array) and value:
             state["color_space_families"][_name(value[0])] += 1
-            _collect_device_names(value, state["content_device_colors"])
+            collect_device_names(value, state["content_device_colors"])
 
     color_spaces = resources.get("/ColorSpace")
     if color_spaces:
@@ -456,8 +461,7 @@ def _scan_resources(resources: Any, state: dict[str, Any], seen: set[tuple[int, 
             if isinstance(pattern, pikepdf.Stream):  # tiling pattern
                 _scan_form(pattern, state, seen)
             elif pattern.get("/Shading") is not None:
-                # The fast path never retags shading-pattern colour spaces.
-                _collect_device_names(
+                collect_device_names(
                     pattern.Shading.get("/ColorSpace"), state["content_device_colors"]
                 )
 
@@ -514,8 +518,8 @@ def analyze_pdf(
         "font_names": set(),
         "device_color_spaces": Counter(),
         "color_space_families": Counter(),
-        # Device families the fast path cannot retag: content operators,
-        # inline images, bases/alternates of array colour spaces.
+        # Device families painted by content operators, inline images, shading
+        # patterns, or nested in array colour spaces.
         "content_device_colors": set(),
         "transparency": False,
         "inline_interpolate": False,
@@ -683,9 +687,9 @@ def analyze_pdf(
         families = ", ".join(sorted(state["content_device_colors"]))
         report.add(
             "device_color_content",
-            f"Device colour ({families}) is used where it cannot be retagged; "
-            "it needs an OutputIntent of the same family or a full rewrite.",
-            Severity.WARNING,
+            f"Device colour ({families}) is painted directly; where the OutputIntent family "
+            "differs, the fast path characterizes it with an ICC default colour space.",
+            Severity.INFO,
             repairable=True,
             families=sorted(state["content_device_colors"]),
         )
