@@ -303,6 +303,23 @@ def test_embedded_type0_font_takes_the_fast_path_when_it_can_keep_it(tmp_path, l
     assert _convert(tmp_path, source, level, validate=False).backend == backend
 
 
+@pytest.mark.skipif(not ARIAL.is_file(), reason="needs a local TrueType font (arial.ttf)")
+@pytest.mark.parametrize(("level", "base_font", "backend"), [("1b", "/ABCDEF+ArialMT", "ghostscript"), ("2b", "/ArialMT", "pikepdf")])
+def test_truetype_tables_declared_one_byte_long_keep_the_font_embedded(tmp_path, level, base_font, backend):
+    # pdf.js issue10402: 'head', 'hhea' and 'maxp' each one byte longer than their format.
+    # Before: Ghostscript's output failed 6.3.4-1 / 6.2.11.4.1-1 (font not embedded).
+    source = arial_type0_pdf(tmp_path / "in.pdf", base_font=base_font)
+    with Pdf.open(source, allow_overwriting_input=True) as pdf:
+        program = pdf.pages[0].Resources.Font.F1.DescendantFonts[0].FontDescriptor.FontFile2
+        data = bytearray(program.read_bytes())
+        for record in range(12, 12 + 16 * int.from_bytes(data[4:6], "big"), 16):
+            if data[record:record + 4] in (b"head", b"hhea", b"maxp"):
+                data[record + 12:record + 16] = (int.from_bytes(data[record + 12:record + 16], "big") + 1).to_bytes(4, "big")
+        program.write(bytes(data))
+        pdf.save(source)
+    assert _convert(tmp_path, source, level, validate=False).backend == backend
+
+
 @pytest.mark.parametrize("level", ["1b", "2b"])
 def test_unembedded_helvetica_in_form_falls_back_to_ghostscript(tmp_path, level):
     def helvetica_form(pdf):
