@@ -20,6 +20,7 @@ from fontTools.ttLib.sfnt import SFNTReader
 import pikepdf
 from pikepdf import Pdf
 
+from .fonts import type1_program_with_space
 from .model import PreflightReport, Severity
 from .profiles import get_policy
 from .security import open_pdf, validate_input_file
@@ -295,8 +296,8 @@ def _simple_font_defect(font: Any, level: str) -> bool:
     return False
 
 
-def _type1_glyph_missing(font: Any, codes: set[int], programs: dict[tuple[int, int], Any]) -> bool:
-    """True when a code the content shows has no glyph in the embedded Type1 program.
+def _type1_missing_glyphs(font: Any, codes: set[int], programs: dict[tuple[int, int], Any]) -> dict[int, str]:
+    """The codes among ``codes`` (with their glyph names) that have no glyph in the embedded Type1 program.
 
     19005-2 6.2.11.4.1 (veraPDF 6.2.11.4.1-2), measured on a pdfTeX subset that
     shows code 32 while its program has no /space. Codes whose name comes
@@ -305,7 +306,7 @@ def _type1_glyph_missing(font: Any, codes: set[int], programs: dict[tuple[int, i
     """
     descriptor = font.get("/FontDescriptor")
     if _name(font.get("/Subtype")) != "/Type1" or descriptor is None or "/FontFile" not in descriptor:
-        return False
+        return {}
     key = descriptor.FontFile.objgen
     if key not in programs:
         try:
@@ -315,7 +316,7 @@ def _type1_glyph_missing(font: Any, codes: set[int], programs: dict[tuple[int, i
     program = programs[key]
     glyphs = program.get("CharStrings")
     if glyphs is None:
-        return False
+        return {}
     encoding = font.get("/Encoding")
     base = _name(encoding.get("/BaseEncoding")) if isinstance(encoding, pikepdf.Dictionary) else _name(encoding)
     if base in ("", "None"):  # no base encoding named: the program's built-in one (PDF 32000 9.6.6.1)
@@ -333,7 +334,30 @@ def _type1_glyph_missing(font: Any, codes: set[int], programs: dict[tuple[int, i
                 code += 1
             else:
                 code = int(item)
-    return any(code in names and names[code] not in glyphs for code in codes)
+    return {code: names[code] for code in codes if code in names and names[code] not in glyphs}
+
+
+def _type1_space_repairs(pdf: Pdf) -> dict[tuple[int, int], tuple[bytes, list[Any]]]:
+    """/FontFile objgen -> (program with /space added, its font dicts), for each Type1
+    program lacking the /space its font dicts map code 32 to.
+
+    A program is left out when the edit raises ValueError or its font dicts
+    give code 32 different widths: one glyph cannot match both.
+    """
+    programs: dict[tuple[int, int], Any] = {}
+    candidates: dict[tuple[int, int], list[Any]] = {}
+    for obj in pdf.objects:
+        if isinstance(obj, pikepdf.Dictionary) and _type1_missing_glyphs(obj, {32}, programs) == {32: "space"}:
+            candidates.setdefault(obj.FontDescriptor.FontFile.objgen, []).append(obj)
+    repairs = {}
+    for key, fonts in candidates.items():
+        try:
+            edited = {type1_program_with_space(font) for font in fonts}  # identical bytes for equal widths
+        except ValueError:
+            continue
+        if len(edited) == 1:
+            repairs[key] = (edited.pop(), fonts)
+    return repairs
 
 
 def _truncated_post_table(font: Any) -> bool:
@@ -629,10 +653,17 @@ def analyze_pdf(
 
         # Neither backend repairs these: Ghostscript copies a truncated post table and,
         # measured with 10.08, drops the rest of a string after a missing glyph.
+        # The one exception: a missing /space at code 32, which repair_pdfa_objects adds.
         broken_font_programs: set[str] = set()
         programs: dict[tuple[int, int], Any] = {}
+        space_repairs = None
         for font, codes in state["used_fonts"].values():
-            if _type1_glyph_missing(font, codes, programs):
+            missing = _type1_missing_glyphs(font, codes, programs)
+            if missing == {32: "space"}:
+                space_repairs = _type1_space_repairs(pdf) if space_repairs is None else space_repairs
+                if font.FontDescriptor.FontFile.objgen in space_repairs:
+                    missing = {}
+            if missing:
                 broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} lacks a glyph the content shows")
             if _truncated_post_table(font):
                 broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} has a truncated 'post' table")

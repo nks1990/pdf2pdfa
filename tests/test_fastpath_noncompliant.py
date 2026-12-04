@@ -1,7 +1,7 @@
 """Inputs the converter used to stamp PDF/A with validate=False although veraPDF rejected them.
 
 Broken embedded font programs are refused (no backend repairs them without
-changing the text); image /Alternates and object-level XMP are dropped by the
+changing the text), except a missing /space, which gets an empty glyph; image /Alternates and object-level XMP are dropped by the
 fast path. Cases from doc30 (pdfTeX subsets, Illustrator image XMP) and pdf.js
 issue7074 (truncated 'post' table).
 """
@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pytest
 from fontTools.fontBuilder import FontBuilder
-from fontTools.misc import eexec
+from fontTools.misc import eexec, psLib
+from fontTools.misc.psCharStrings import T1CharString
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib.sfnt import SFNTReader
 from pikepdf import Array, Dictionary, Name, Pdf
@@ -22,6 +23,7 @@ from pdf2pdfa import Converter
 from pdf2pdfa.backends.pikepdf_backend import PikePDFBackend
 from pdf2pdfa.orchestrator import ConversionError
 from pdf2pdfa.preflight import analyze_pdf
+from pdf2pdfa.validator import VeraPDFValidator
 
 
 def _type1() -> tuple[bytes, int, int]:
@@ -74,12 +76,36 @@ def _codes(path: Path, level: str) -> list[str]:
 
 
 @pytest.mark.parametrize("level", ["1b", "2b"])
-def test_type1_program_missing_a_shown_glyph_is_refused(tmp_path, level):
+def test_type1_program_missing_the_shown_space_gets_an_empty_space(tmp_path, level):
     # Code 32 is /space in the built-in encoding; the program has no /space (veraPDF 6.2.11.4.1-2).
+    # doc30 (pdfTeX): Ghostscript drops the rest of the string, so the fast path adds the glyph.
     source = _text_pdf(tmp_path / "in.pdf", _type1_font, TYPE1, b"A A")
-    assert "broken_font_program" in _codes(source, level)
+    assert "broken_font_program" not in _codes(source, level)
+    result = Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert result.backend == "pikepdf"
+    with Pdf.open(tmp_path / "out.pdf") as out:
+        font = out.pages[0].Resources.Font.F0
+        program = font.FontDescriptor.FontFile
+        data = program.read_bytes()
+        assert int(program.Length1) + int(program.Length2) + int(program.Length3) == len(data)
+        glyphs = psLib.suckfont(data)["CharStrings"]
+        assert set(glyphs) == {".notdef", "A", "space"}
+        space = T1CharString(eexec.decrypt(glyphs["space"], 4330)[0][4:])  # lenIV 4
+        space.decompile()
+        assert space.program == [0, 250, "hsbw", "endchar"]  # /Widths entry for code 32
+        assert str(font.FontDescriptor.CharSet) == "/A/space"
+    validator = VeraPDFValidator()
+    if validator.available():
+        report = validator.validate(tmp_path / "out.pdf", level)
+        assert report.compliant, report.failed_rules
+
+
+def test_type1_program_missing_another_shown_glyph_is_refused(tmp_path):
+    # An empty glyph is only right for a space: a missing /B (code 66) stays refused, with or without the space.
+    source = _text_pdf(tmp_path / "in.pdf", _type1_font, TYPE1, b"A B")
+    assert "broken_font_program" in _codes(source, "2b")
     with pytest.raises(ConversionError, match="ABCDEF\\+TestFont lacks a glyph"):
-        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+        Converter(level="2b", validate=False).convert(source, tmp_path / "out.pdf")
     assert not (tmp_path / "out.pdf").exists()
 
 
