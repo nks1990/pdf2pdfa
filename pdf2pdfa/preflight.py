@@ -816,6 +816,10 @@ def analyze_pdf(
                     and not (isinstance(descriptor, pikepdf.Dictionary) and any(k in descriptor for k in _FONT_FILES))
                     and any(code < 32 for code in codes)):
                 undefined_code_fonts.add(_name(font.get("/BaseFont"))[1:])
+            if _name(font.get("/Subtype")) != "/Type0" and isinstance(font.get("/Encoding"), pikepdf.Stream):
+                # PDF 32000 Table 111: a name or a dictionary. pdf.js issue14821 points it at a content stream;
+                # Ghostscript 10.08 renders and rewrites such a font with different glyphs (measured).
+                broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} has a stream, not a name or dictionary, as its /Encoding")
             if _name(font.get("/Subtype")) == "/Type0":
                 for descendant in font.get("/DescendantFonts") or []:
                     descriptor = descendant.get("/FontDescriptor") if isinstance(descendant, pikepdf.Dictionary) else None

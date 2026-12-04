@@ -254,6 +254,19 @@ def test_unembedded_winansi_font_showing_printable_codes_is_not_refused(tmp_path
     assert "undefined_codes" not in _codes(_helvetica_pdf(tmp_path / "in.pdf", b"DE"), "2b")
 
 
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_simple_font_with_a_stream_as_encoding_is_refused(tmp_path, level):
+    # pdf.js issue14821 points a TrueType /Encoding at a content stream: Ghostscript draws other glyphs (strict 75.8).
+    source = _helvetica_pdf(tmp_path / "in.pdf", b"DE")
+    with Pdf.open(source, allow_overwriting_input=True) as pdf:
+        font = pdf.pages[0].Resources.Font.F0
+        font.Encoding = pdf.make_stream(b"BT ET")
+        pdf.save(source)
+    with pytest.raises(ConversionError, match="Helvetica has a stream, not a name or dictionary, as its /Encoding"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
 def _utf16_cid_pdf(path: Path, text: str) -> Path:
     pdf = Pdf.new()
     pdf.add_blank_page()
