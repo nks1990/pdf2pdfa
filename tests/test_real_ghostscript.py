@@ -6,6 +6,7 @@ Skipped unless both Ghostscript (gs/gswin*c) and veraPDF are found on PATH.
 from __future__ import annotations
 
 from importlib.resources import files
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -415,3 +416,26 @@ def test_truetype_with_empty_tables_stays_embedded(tmp_path):
     source = _page(tmp_path / "in.pdf", b"BT /F1 24 Tf 72 600 Td (Hello) Tj ET", build=truetype)
     GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
     _assert_compliant(tmp_path / "out.pdf", "2b")
+
+
+def test_ghostscript_keeps_page_orientation_and_lossless_images(tmp_path):
+    # Measured on 25 ordinary documents: pdfwrite added /Rotate 90 to pages of
+    # sideways text and re-encoded photo-like Flate images as JPEG.
+    lines = b" ".join(b"(Sideways text that runs up the page, line %d.) '" % i for i in range(40))
+    content = b"BT /F1 10 Tf 12 TL 0 1 -1 0 100 72 Tm " + lines + b" ET q 256 0 0 256 300 400 cm /Im Do Q"
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)
+
+    def photo(pdf):
+        # Smooth waves: pdfwrite classes this as a photo (verified: DCTDecode by default).
+        pixels = bytes(int(127 + 60 * math.sin(x / 9) + 60 * math.cos(y / 13)) for y in range(256) for x in range(256) for _ in "rgb")
+        pdf.pages[0].Resources["/XObject"] = Dictionary(Im=pdf.make_stream(
+            pixels, Type=Name.XObject, Subtype=Name.Image, Width=256, Height=256,
+            ColorSpace=Name.DeviceRGB, BitsPerComponent=8,
+        ))
+
+    source = _page(tmp_path / "in.pdf", content, Dictionary(Font=Dictionary(F1=font)), photo)
+    GhostscriptBackend(GS).convert(source, tmp_path / "out.pdf", level="2b")
+    with Pdf.open(tmp_path / "out.pdf") as pdf:
+        rotation = pdf.pages[0].get("/Rotate", 0)
+        (image,) = pdf.pages[0].get_images().values()
+        assert (rotation, image.Filter) == (0, Name.FlateDecode)

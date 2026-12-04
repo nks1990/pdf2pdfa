@@ -342,6 +342,15 @@ class GhostscriptBackend:
                 "-dCompressFonts=true",
                 "-dDetectDuplicateImages=true",
                 "-dPreserveAnnots=true",
+                # Keep each page's orientation: by default pdfwrite adds /Rotate 90
+                # to pages whose text mostly runs sideways.
+                "-dAutoRotatePages=/None",
+                # Keep lossless images lossless: by default pdfwrite re-encodes
+                # photo-like Flate images as JPEG, with visible artefacts.
+                "-dAutoFilterColorImages=false",
+                "-dColorImageFilter=/FlateEncode",
+                "-dAutoFilterGrayImages=false",
+                "-dGrayImageFilter=/FlateEncode",
                 f"--permit-file-read={materialized_icc}",
                 f"-sOutputFile={output_path}",
                 str(definition),
