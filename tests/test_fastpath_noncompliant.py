@@ -15,6 +15,7 @@ import pytest
 from fontTools.fontBuilder import FontBuilder
 from fontTools.misc import eexec, psLib
 from fontTools.misc.psCharStrings import T1CharString
+from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib.sfnt import SFNTReader
 from pikepdf import Array, Dictionary, Name, Pdf
@@ -162,6 +163,41 @@ def test_truetype_program_with_truncated_post_table_is_refused(tmp_path, level):
 def test_truetype_program_with_complete_post_table_passes(tmp_path):
     source = _text_pdf(tmp_path / "in.pdf", _truetype_font, _truetype(truncate_post=False), b"A")
     assert "broken_font_program" not in _codes(source, "2b")
+
+
+def _cid_type0_pdf(path: Path, program: bytes) -> Path:
+    pdf = Pdf.new()
+    pdf.add_blank_page()
+    cid_font = _type1_font(pdf.make_stream(program))
+    cid_font.Subtype = Name.CIDFontType0
+    del cid_font["/FirstChar"], cid_font["/LastChar"], cid_font["/Widths"]
+    cid_font["/CIDSystemInfo"] = Dictionary(Registry="Adobe", Ordering="Identity", Supplement=0)
+    font = Dictionary(Type=Name.Font, Subtype=Name.Type0, BaseFont=Name("/ABCDEF+TestFont"),
+                      Encoding=Name("/Identity-H"), DescendantFonts=Array([pdf.make_indirect(cid_font)]))
+    pdf.pages[0].obj["/Resources"] = Dictionary(Font=Dictionary(F0=pdf.make_indirect(font)))
+    pdf.pages[0].obj["/Contents"] = pdf.make_stream(b"BT /F0 24 Tf 100 700 Td <0001> Tj ET")
+    pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("level", ["1b", "2b"])
+def test_cidfonttype0_with_a_type1_program_is_refused(tmp_path, level):
+    # pdf.js issue11740: Ghostscript writes a substitute font; 1b fails 6.3.5-2, 2b loses the text.
+    source = _cid_type0_pdf(tmp_path / "in.pdf", TYPE1)
+    assert "broken_font_program" in _codes(source, level)
+    with pytest.raises(ConversionError, match="CIDFontType0 with a Type 1 /FontFile program"):
+        Converter(level=level, validate=False).convert(source, tmp_path / "out.pdf")
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_cidfonttype0_with_a_cff_program_under_fontfile_is_not_refused(tmp_path):
+    # pdf.js issue5751: a bare CFF under /FontFile; Ghostscript reads it and the output renders identically.
+    fb = FontBuilder(1000, isTTF=False)
+    fb.setupGlyphOrder([".notdef"])
+    fb.setupCFF("TestFont", {}, {".notdef": T2CharStringPen(500, None).getCharString()}, {})
+    cff = fb.font["CFF "].compile(fb.font)
+    assert cff[:1] == b"\x01"  # CFF header, major version 1
+    assert "broken_font_program" not in _codes(_cid_type0_pdf(tmp_path / "in.pdf", cff), "2b")
 
 
 def _image(pdf: Pdf, **extra):

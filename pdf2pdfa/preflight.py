@@ -752,8 +752,23 @@ def analyze_pdf(
         programs: dict[tuple[int, int], Any] = {}
         space_repairs = None
         for font, codes in state["used_fonts"].values():
-            if _name(font.get("/Subtype")) == "/Type0" and _type0_defect(font, codes, state["level"]):
-                state["font_defects"] += 1
+            if _name(font.get("/Subtype")) == "/Type0":
+                if _type0_defect(font, codes, state["level"]):
+                    state["font_defects"] += 1
+                # PDF 32000 Table 126: a CIDFontType0 program is CFF. Given a Type 1 program, Ghostscript
+                # 10.08 writes a substitute font and the text is lost (measured); a CFF program under
+                # the /FontFile key it reads correctly (measured), so the bytes decide, not the key.
+                for descendant in font.get("/DescendantFonts") or []:
+                    descriptor = descendant.get("/FontDescriptor") if isinstance(descendant, pikepdf.Dictionary) else None
+                    program = descriptor.get("/FontFile") if isinstance(descriptor, pikepdf.Dictionary) else None
+                    if _name(descendant.get("/Subtype")) != "/CIDFontType0" or not isinstance(program, pikepdf.Stream):
+                        continue
+                    try:
+                        head = program.read_bytes()[:2]
+                    except pikepdf.PdfError:
+                        continue  # undecodable: not this measured defect
+                    if head in (b"%!", b"\x80\x01"):  # Type 1, as text or PFB segments
+                        broken_font_programs.add(f"{_name(font.get('/BaseFont'))[1:]} is a CIDFontType0 with a Type 1 /FontFile program")
             missing = _type1_missing_glyphs(font, codes, programs)
             if missing == {32: "space"}:
                 space_repairs = _type1_space_repairs(pdf) if space_repairs is None else space_repairs
