@@ -723,7 +723,8 @@ def analyze_pdf(
         javascript = bool(names and names.get("/JavaScript")) or _has_javascript_action(root)
 
         open_action = root.get("/OpenAction")
-        if open_action is not None and _name(open_action.get("/S")) == "/JavaScript":
+        # A destination array has no /S; pikepdf 10.3.0 raises on Array.get with a name.
+        if isinstance(open_action, pikepdf.Dictionary) and _name(open_action.get("/S")) == "/JavaScript":
             javascript = True
         if open_action is not None:
             _forbidden_actions(open_action, forbidden_actions)
