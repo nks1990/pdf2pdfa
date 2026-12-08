@@ -116,6 +116,30 @@ def _strip_forbidden_actions(source: Path, target: Path, level: str) -> None:
         pdf.save(target)
 
 
+def _separations(pdf: pikepdf.Pdf) -> list[pikepdf.Array]:
+    """Every Separation colour space array in *pdf* whose alternate is not DeviceRGB."""
+    found = []
+
+    def walk(obj) -> None:
+        if isinstance(obj, pikepdf.Array):
+            if len(obj) == 4 and obj[0] == pikepdf.Name.Separation and obj[2] != pikepdf.Name.DeviceRGB:
+                found.append(obj)
+                return
+            children = list(obj)
+        elif isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)):
+            children = list(obj.values())
+        else:
+            return
+        for child in children:
+            # Indirect objects are visited from pdf.objects; numbers arrive as Python ints.
+            if isinstance(child, pikepdf.Object) and not child.is_indirect:
+                walk(child)
+
+    for obj in pdf.objects:
+        walk(obj)
+    return found
+
+
 def _repair_output_embedded_files(path: Path) -> None:
     """Redo the 19005-3 6.8 repair on Ghostscript's own output.
 
@@ -296,6 +320,76 @@ class GhostscriptBackend:
 [{{Catalog}} <</OutputIntents [ {{OutputIntent_PDFA}} ]>> /PUT pdfmark
 """
 
+    def _sample_separations(self, pdf_path: Path, tempdir: Path) -> None:
+        """Give each Separation a DeviceRGB alternate sampled by Ghostscript at 256 tints.
+
+        With ColorConversionStrategy=RGB, pdfwrite 10.08 replaces a non-RGB alternate by a
+        linear function between the converted colours of tint 0 and tint 1 (VectorDevices.rst;
+        measured with Type 0, 2 and 4 tint transforms): a /Black over DeviceCMYK ramp came out
+        up to 9/255 darker in the mid-tones. A DeviceRGB alternate with a sampled function is
+        copied unchanged, so the samples come from Ghostscript rendering each tint itself.
+        """
+        with pikepdf.open(pdf_path, allow_overwriting_input=True) as pdf:
+            spaces = _separations(pdf)
+            if not spaces:
+                return
+            distinct = list({bytes(space.unparse(resolved=True)): space for space in spaces}.values())
+            # copy_foreign needs an indirect object; save() drops it as unreferenced.
+            holder = pdf.make_indirect(pikepdf.Array(distinct))
+            probe = pikepdf.new()
+            copied = probe.copy_foreign(holder)
+            # Row r, column t: a 2x2 pt square of space r at tint t/255; read at 72 dpi.
+            content = "\n".join(
+                f"/C{row} cs {tint / 255:.6f} scn {2 * tint} {2 * row} 2 2 re f"
+                for row in range(len(distinct))
+                for tint in range(256)
+            )
+            probe.pages.append(pikepdf.Page(pikepdf.Dictionary(
+                Type=pikepdf.Name.Page,
+                MediaBox=[0, 0, 512, 2 * len(distinct)],
+                Contents=probe.make_stream(content.encode()),
+                Resources=pikepdf.Dictionary(
+                    ColorSpace=pikepdf.Dictionary({f"/C{row}": copied[row] for row in range(len(distinct))})
+                ),
+            )))
+            probe_path, raster = tempdir / "separations.pdf", tempdir / "separations.ppm"
+            probe.save(probe_path)
+            cmd = [
+                str(self.executable), "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dQUIET", "-dPDFSTOPONERROR",
+                "-sDEVICE=ppmraw", "-r72", f"-sOutputFile={raster}", str(probe_path),
+            ]
+            try:
+                completed = run_bounded(cmd, self.timeout)
+            except subprocess.TimeoutExpired as exc:
+                raise ConversionBackendError(f"Ghostscript timed out after {self.timeout}s") from exc
+            if completed.returncode != 0 or not raster.is_file():
+                raise ConversionBackendError(
+                    f"Ghostscript could not render the Separation colours (exit {completed.returncode}): "
+                    f"{(completed.stdout + completed.stderr).strip()[-2000:]}"
+                )
+            data = raster.read_bytes()
+            header = re.match(rb"P6\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+255\s", data)  # gs writes a comment line
+            if header is None or int(header[1]) != 512:
+                raise ConversionBackendError("Unexpected Ghostscript raster for the Separation colours")
+            pixels, height = data[header.end():], int(header[2])
+
+            def rgb(row: int, tint: int) -> bytes:
+                y = height - 1 - (2 * row + 1)  # PDF y grows upwards, raster rows downwards
+                offset = 3 * (y * 512 + 2 * tint + 1)
+                return pixels[offset:offset + 3]
+
+            functions = {
+                key: pdf.make_stream(
+                    b"".join(rgb(row, tint) for tint in range(256)),
+                    FunctionType=0, Domain=[0, 1], Range=[0, 1, 0, 1, 0, 1], Size=[256], BitsPerSample=8,
+                )
+                for row, key in enumerate(bytes(s.unparse(resolved=True)) for s in distinct)
+            }
+            for space in spaces:
+                function = functions[bytes(space.unparse(resolved=True))]
+                space[2], space[3] = pikepdf.Name.DeviceRGB, function
+            pdf.save(pdf_path)
+
     def convert(
         self,
         input_path: str | Path,
@@ -350,6 +444,9 @@ class GhostscriptBackend:
             sanitized = tempdir / "input.pdf"
             try:
                 _strip_forbidden_actions(input_path, sanitized, level)
+                if color_strategy == "RGB":
+                    # ponytail: CMYK strategy keeps pdfwrite's linear alternate; it would need a CMYK probe device
+                    self._sample_separations(sanitized, tempdir)
             except pikepdf.PdfError as exc:
                 raise ConversionBackendError(
                     f"Could not prepare {input_path} for Ghostscript: {exc}"

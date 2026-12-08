@@ -131,6 +131,23 @@ def test_transparency_group_without_transparent_drawing_converts_at_1b(tmp_path)
         assert b" re" in out.pages[0].obj.Contents.read_bytes()
 
 
+def test_separation_mid_tint_keeps_its_colour_through_ghostscript(tmp_path):
+    # pdfwrite's own linear RGB alternate drew tint 0.875 of K about 9/255 too dark.
+    black = Array([
+        Name.Separation, Name("/Black"), Name.DeviceCMYK,
+        Dictionary(FunctionType=2, Domain=[0, 1], C0=[0, 0, 0, 0], C1=[0, 0, 0, 1], N=1),
+    ])
+    source = _page(
+        tmp_path / "in.pdf",
+        b"/K cs 0.875 scn 0 0 612 792 re f",
+        Dictionary(ColorSpace=Dictionary(K=black)),
+        _transparency_group,
+    )
+    result = _convert(tmp_path, source, "1b")
+    assert result.backend == "ghostscript"
+    assert VisualFidelityChecker(max_mean_error=2).compare(source, result.output_path).passed
+
+
 def _link(pdf: Pdf, **entries):
     appearance = _form(pdf, b"1 0 0 rg 0 0 100 100 re f", [0, 0, 100, 100])
     return pdf.make_indirect(
