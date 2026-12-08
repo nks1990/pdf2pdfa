@@ -19,7 +19,7 @@ The CMYK profile contains an `A2B0` mapping based on CGATS TR 001-1995 character
 
 ## colord SWOP TR005 profile
 
-The bundled file `pdf2pdfa/data/SWOP_TR005.icc.b64` is a Base64 encoding of `SWOP_TR005_coated_5.icc` ("SWOP TR005 Coated", ICC v2.2 output profile, 122072 bytes, SHA-256 `83cecb046506bb3ad976cd549ecc3b90598c0f15b7d3e8d2a4c987b3c723889`), unmodified, as shipped in the Debian package `colord-data` 1.4.8-3 (`/usr/share/color/icc/colord/`).
+The bundled file `pdf2pdfa/data/SWOP_TR005.icc.b64` is a Base64 encoding of `SWOP_TR005_coated_5.icc` ("SWOP TR005 Coated", ICC v2.2 output profile, 122072 bytes, SHA-256 `83cecb046506bb3ad976cd549ecc3b90598c0f15b7d3e8d2a4c987b3c723889a`), unmodified, as shipped in the Debian package `colord-data` 1.4.8-3 (`/usr/share/color/icc/colord/`).
 
 It is built from `data/profiles/SWOP_TR005_coated_5.iccprofile.xml` of **colord** by Richard Hughes (`hughsie/colord`). That file declares `<license>CC0</license>` and the copyright text "This profile is free of known copyright restrictions", which the profile also carries.
 
