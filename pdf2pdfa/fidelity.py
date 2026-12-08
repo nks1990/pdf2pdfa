@@ -16,8 +16,11 @@ import subprocess
 import tempfile
 from typing import Literal
 
+from pikepdf import Name, Pdf
+
 from ._process import run_bounded
 from .backends.ghostscript import GhostscriptBackend
+from .fonts import _reachable_fonts
 
 
 FidelityMode = Literal["off", "warn", "strict"]
@@ -98,6 +101,26 @@ class FidelityReport:
 
 def _ps_string(text: str) -> str:
     return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _rename_substituted_fonts(
+    source: Path, fonts: dict[str, str], output_dir: Path
+) -> tuple[Path, dict[str, str]]:
+    """Copy *source* with each substituted font under a name of its own.
+
+    Ghostscript keeps duplicate font-map keys and finds either one, so a
+    standard name mapped next to Fontmap.GS may still get Ghostscript's own
+    substitute; a name no other map holds has exactly one entry.
+    """
+    keys = {name: f"/PDF2PDFA-Substitute-{index}" for index, name in enumerate(fonts)}
+    copy = output_dir / "source-fonts.pdf"
+    with Pdf.open(source) as pdf:
+        for font in _reachable_fonts(pdf):
+            base_font = font.get("/BaseFont")
+            if isinstance(base_font, Name) and base_font.unparse().decode("ascii") in keys:
+                font["/BaseFont"] = Name(keys[base_font.unparse().decode("ascii")])
+        pdf.save(copy)
+    return copy, {keys[name]: path for name, path in fonts.items()}
 
 
 def _open_page(Image, path: Path, page: int):
@@ -251,7 +274,10 @@ class VisualFidelityChecker:
 
         with tempfile.TemporaryDirectory(prefix="pdf2pdfa-fidelity-") as tempdir_name:
             tempdir = Path(tempdir_name)
-            source_pages = self._render(source_path, tempdir, "source", source_fonts or {})
+            reference, fonts = source_path, {}
+            if source_fonts:
+                reference, fonts = _rename_substituted_fonts(source_path, source_fonts, tempdir)
+            source_pages = self._render(reference, tempdir, "source", fonts)
             candidate_pages = self._render(candidate_path, tempdir, "candidate", {})
 
             if len(source_pages) != len(candidate_pages):

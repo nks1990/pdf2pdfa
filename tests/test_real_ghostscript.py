@@ -216,7 +216,7 @@ def test_reference_render_uses_the_font_the_fast_path_embedded(tmp_path):
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
 
-    box = TTGlyphPen(None)  # 'A' is a solid block: nothing like Ghostscript's own Times
+    box = TTGlyphPen(None)  # 'A' is a solid block: nothing like Ghostscript's own fonts
     box.moveTo((50, 0)), box.lineTo((50, 700)), box.lineTo((550, 700)), box.lineTo((550, 0))
     box.closePath()
     fb = FontBuilder(1000, isTTF=True)
@@ -232,14 +232,21 @@ def test_reference_render_uses_the_font_the_fast_path_embedded(tmp_path):
     font.parent.mkdir()
     fb.save(str(font))
 
-    def page(path, base_font):
-        resources = Dictionary(Font=Dictionary(F1=Dictionary(
-            Type=Name.Font, Subtype=Name.Type1, BaseFont=Name(base_font), Encoding=Name.WinAnsiEncoding
-        )))
-        return _page(tmp_path / path, b"BT /F1 36 Tf 72 600 Td (AA AAA) Tj ET", resources)
+    def page(path, *base_fonts):
+        fonts = {
+            f"/F{i}": Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name(base_font),
+                                 Encoding=Name.WinAnsiEncoding)
+            for i, base_font in enumerate(base_fonts)
+        }
+        text = b"".join(b"BT /F%d 36 Tf 72 %d Td (AA AAA) Tj ET " % (i, 600 - 60 * i)
+                        for i in range(len(base_fonts)))
+        return _page(tmp_path / path, text, Dictionary(Font=Dictionary(fonts)))
 
+    # Every name Fontmap.GS also maps: Ghostscript 10.08 drew Helvetica-Bold
+    # with its own Nimbus when the map merely listed the name next to Fontmap.GS.
+    source = page("in.pdf", "/Times-Roman", "/Helvetica", "/Helvetica-Bold", "/Courier")
     result = Converter(level="2b", validate=False, fidelity="strict").convert(
-        page("times.pdf", "/Times-Roman"), tmp_path / "out.pdf", font_path=font
+        source, tmp_path / "out.pdf", font_path=font
     )
     assert result.backend == "pikepdf" and result.fidelity.passed
     # Mapping one name leaves every other unembedded font drawn as before.
