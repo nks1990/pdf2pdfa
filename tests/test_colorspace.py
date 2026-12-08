@@ -69,3 +69,30 @@ def test_device_cmyk_replaced_in_xobject(tmp_path):
     # CMYK stream should have N=4
     icc_stream = cs[1]
     assert int(icc_stream.stream_dict['/N']) == 4
+
+
+def _icc_class_and_tags(cs):
+    data = bytes(cs[1].read_bytes())
+    count = int.from_bytes(data[128:132], 'big')
+    return data[12:16], {data[132 + 12 * i:136 + 12 * i] for i in range(count)}
+
+
+def test_device_cmyk_transparency_group_gets_an_output_profile():
+    """A group /CS is a blending space content is converted into: it needs B2A.
+
+    Ghostscript 10.08 drops content blended in an input-only ('scnr') CMYK
+    profile, which is what the bundled default CMYK profile is.
+    """
+    pdf = Pdf.new()
+    page = pdf.add_blank_page(page_size=(200, 200))
+    page.obj['/Group'] = Dictionary(S=Name.Transparency, CS=Name.DeviceCMYK)
+    page.obj['/Contents'] = pdf.make_stream(b'0 0 0 1 k 0 0 10 10 re f')
+
+    normalize_resource_color_spaces(pdf)
+
+    group_class, group_tags = _icc_class_and_tags(page.obj.Group.CS)
+    assert group_class == b'prtr'
+    assert {b'A2B0', b'B2A0'} <= group_tags
+    # Painted DeviceCMYK keeps the default CMYK profile.
+    default_cmyk = page.Resources.ColorSpace.DefaultCMYK
+    assert default_cmyk[1].objgen != page.obj.Group.CS[1].objgen
