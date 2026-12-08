@@ -347,15 +347,19 @@ def _reachable_fonts(pdf: Pdf) -> list:
     return fonts
 
 
-def embed_missing_fonts(pdf: Pdf, font_path: str | None = None) -> None:
+def embed_missing_fonts(pdf: Pdf, font_path: str | None = None) -> dict[str, str]:
     """Embed only fonts whose code mapping can be preserved conservatively.
 
     This fast path supports WinAnsi-encoded simple fonts.  Type0/CID, custom
     encodings and symbolic fonts are rejected so the orchestrator can select a
     full rewrite backend rather than silently changing document semantics.
+
+    Returns each substituted /BaseFont, as a PDF name token, mapped to the
+    font file embedded for it.
     """
     programs: dict[str, tuple[Stream, dict]] = {}
     descriptors: dict[tuple[str, str], object] = {}
+    substituted: dict[str, str] = {}
 
     for font in _reachable_fonts(pdf):
         if _is_embedded(font):
@@ -370,6 +374,8 @@ def embed_missing_fonts(pdf: Pdf, font_path: str | None = None) -> None:
         if resolved is None:
             raise UnsafeFontSubstitutionError(f"No embeddable font program found for {base_font}")
         stream, metrics = _load_font(pdf, resolved, programs)
+        if isinstance(font.get("/BaseFont"), Name):
+            substituted[font.BaseFont.unparse().decode("ascii")] = resolved  # qpdf #-escapes
 
         # /FontName must equal the font's /BaseFont, so a descriptor is shared
         # only between fonts with the same name and the same program.
@@ -396,3 +402,4 @@ def embed_missing_fonts(pdf: Pdf, font_path: str | None = None) -> None:
         font["/Widths"] = Array(metrics["widths"])
         # Encoding is intentionally preserved, never overwritten.
         logger.debug("Conservatively embedded %s using %s", base_font, resolved)
+    return substituted

@@ -9,14 +9,18 @@ this module answers "did the rendered appearance materially change?".
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 from typing import Literal
 
+from pikepdf import Name, Pdf
+
 from ._process import run_bounded
 from .backends.ghostscript import GhostscriptBackend
+from .fonts import _reachable_fonts
 
 
 FidelityMode = Literal["off", "warn", "strict"]
@@ -95,6 +99,34 @@ class FidelityReport:
         )
 
 
+def _ps_string(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _rename_substituted_fonts(
+    source: Path, fonts: dict[str, str], output_dir: Path
+) -> tuple[Path, dict[str, str]]:
+    """Copy *source* with each substituted font under a name of its own.
+
+    Ghostscript keeps duplicate font-map keys and finds either one, so a
+    standard name mapped next to Fontmap.GS may still get Ghostscript's own
+    substitute; a name no other map holds has exactly one entry.
+    """
+    keys = {name: f"/PDF2PDFA-Substitute-{index}" for index, name in enumerate(fonts)}
+    copy = output_dir / "source-fonts.pdf"
+    with Pdf.open(source) as pdf:
+        for font in _reachable_fonts(pdf):
+            base_font = font.get("/BaseFont")
+            if isinstance(base_font, Name) and base_font.unparse().decode("ascii") in keys:
+                font["/BaseFont"] = Name(keys[base_font.unparse().decode("ascii")])
+        pdf.save(copy)
+        if pdf.get_warnings():
+            # qpdf had to repair the source: its copy is its own reading, not an
+            # independent reference, so the original is rendered as before.
+            return source, {}
+    return copy, {keys[name]: path for name, path in fonts.items()}
+
+
 def _open_page(Image, path: Path, page: int):
     try:
         return Image.open(path)
@@ -157,16 +189,36 @@ class VisualFidelityChecker:
             ) from exc
         return Image, ImageChops, ImageFilter
 
-    def _render(self, pdf_path: Path, output_dir: Path, stem: str) -> list[Path]:
+    def _render(
+        self, pdf_path: Path, output_dir: Path, stem: str, fonts: dict[str, str]
+    ) -> list[Path]:
         if not self.available():
             raise FidelityUnavailableError(
                 "Visual fidelity checking requires Ghostscript (gs/gswin*c)"
             )
 
+        font_args = []
+        if fonts:
+            # Draw each unembedded font with the program the converter embedded
+            # for it; a font map only reaches fonts Ghostscript must look up.
+            files = {name: Path(path).resolve() for name, path in fonts.items()}
+            fontmap = output_dir / f"{stem}.Fontmap"
+            fontmap.write_text(
+                "".join(
+                    f"{name} ({_ps_string(path.as_posix())}) ;\n" for name, path in files.items()
+                ),
+                encoding="utf-8",
+            )
+            # -sFONTMAP replaces the default map; list it too so other names resolve as before.
+            font_args = [f"-sFONTMAP={fontmap}{os.pathsep}Fontmap.GS"] + [
+                f"--permit-file-read={path}" for path in dict.fromkeys(files.values())
+            ]
+
         pattern = output_dir / f"{stem}-%04d.png"
         cmd = [
             str(self.executable),
             "-dSAFER",
+            *font_args,
             "-dBATCH",
             "-dNOPAUSE",
             "-dQUIET",
@@ -211,8 +263,14 @@ class VisualFidelityChecker:
         self,
         source_path: str | Path,
         candidate_path: str | Path,
+        source_fonts: dict[str, str] | None = None,
     ) -> FidelityReport:
-        """Render and compare *source_path* and *candidate_path* page-by-page."""
+        """Render and compare *source_path* and *candidate_path* page-by-page.
+
+        *source_fonts* maps each font the source leaves unembedded (/BaseFont as
+        a PDF name token) to the font file the converter embedded for it, so the
+        reference render uses the same substitute as the candidate.
+        """
 
         Image, ImageChops, ImageFilter = self._pillow()
         source_path = Path(source_path).resolve()
@@ -220,8 +278,11 @@ class VisualFidelityChecker:
 
         with tempfile.TemporaryDirectory(prefix="pdf2pdfa-fidelity-") as tempdir_name:
             tempdir = Path(tempdir_name)
-            source_pages = self._render(source_path, tempdir, "source")
-            candidate_pages = self._render(candidate_path, tempdir, "candidate")
+            reference, fonts = source_path, {}
+            if source_fonts:
+                reference, fonts = _rename_substituted_fonts(source_path, source_fonts, tempdir)
+            source_pages = self._render(reference, tempdir, "source", fonts)
+            candidate_pages = self._render(candidate_path, tempdir, "candidate", {})
 
             if len(source_pages) != len(candidate_pages):
                 return FidelityReport(
