@@ -11,7 +11,7 @@ from pdf2pdfa.fidelity import VisualFidelityChecker
 
 
 def _fake_renderer(change: bool = False, extra_page: bool = False):
-    def render(self, pdf_path: Path, output_dir: Path, stem: str):
+    def render(self, pdf_path: Path, output_dir: Path, stem: str, fonts: dict[str, str]):
         first = output_dir / f"{stem}-0001.png"
         image = Image.new("RGB", (100, 100), "white")
         if change and stem == "candidate":

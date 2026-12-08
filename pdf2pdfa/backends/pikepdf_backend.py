@@ -597,7 +597,7 @@ class PikePDFBackend:
             raise ConversionBackendError(f"pikepdf could not open {input_path}: {exc}") from exc
 
         try:
-            embed_missing_fonts(pdf, str(font_path) if font_path else None)
+            substituted_fonts = embed_missing_fonts(pdf, str(font_path) if font_path else None)
             output_intent_profile = embed_icc_profile(pdf, profile)
             normalize_resource_color_spaces(pdf, output_intent_profile=output_intent_profile)
             repair_pdfa_objects(pdf, level)
@@ -682,4 +682,6 @@ class PikePDFBackend:
             pdf.close()
 
         logger.info("pikepdf fast path wrote PDF/A-%s candidate to %s", level, output_path)
-        return BackendResult(backend=self.name, output_path=output_path)
+        return BackendResult(
+            backend=self.name, output_path=output_path, substituted_fonts=substituted_fonts
+        )

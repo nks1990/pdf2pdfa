@@ -15,7 +15,7 @@ SENTINEL = b"existing-output"
 
 
 class _FailingFidelityChecker:
-    def compare(self, source, candidate):
+    def compare(self, source, candidate, source_fonts=None):
         return FidelityReport(
             passed=False,
             available=True,

@@ -23,7 +23,7 @@ def _text_page() -> Image.Image:
 
 
 def _compare(monkeypatch, tmp_path: Path, source: Image.Image, candidate: Image.Image):
-    def render(self, pdf_path, output_dir, stem):
+    def render(self, pdf_path, output_dir, stem, fonts):
         path = output_dir / f"{stem}-0001.png"
         (source if stem == "source" else candidate).save(path)
         return [path]

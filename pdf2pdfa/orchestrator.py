@@ -159,12 +159,14 @@ class ConversionOrchestrator:
                 "Ghostscript full rewrite, which does not use a user font"
             )
 
-    def _check_fidelity(self, source: Path, candidate: Path) -> FidelityReport | None:
+    def _check_fidelity(
+        self, source: Path, candidate: Path, source_fonts: dict[str, str]
+    ) -> FidelityReport | None:
         if self.fidelity_mode == "off":
             return None
         checker = self.fidelity_checker
         try:
-            report = checker.compare(source, candidate)
+            report = checker.compare(source, candidate, source_fonts)
         except FidelityUnavailableError as exc:
             if self.fidelity_mode == "strict":
                 raise ConversionError(str(exc)) from exc
@@ -309,7 +311,7 @@ class ConversionOrchestrator:
             candidate = tempdir / "candidate.pdf"
             self._refuse_ignored_font(selected, font_path)
             try:
-                selected.convert(
+                result = selected.convert(
                     backend_input,
                     candidate,
                     level=policy.level,
@@ -322,7 +324,7 @@ class ConversionOrchestrator:
                 selected = self.full
                 fallback_used = True
                 self._refuse_ignored_font(selected, font_path)
-                selected.convert(
+                result = selected.convert(
                     backend_input,
                     candidate,
                     level=policy.level,
@@ -337,7 +339,7 @@ class ConversionOrchestrator:
                     fallback_used = True
                     self._refuse_ignored_font(selected, font_path)
                     candidate.unlink(missing_ok=True)
-                    selected.convert(
+                    result = selected.convert(
                         backend_input,
                         candidate,
                         level=policy.level,
@@ -355,7 +357,9 @@ class ConversionOrchestrator:
             if not candidate.is_file() or candidate.stat().st_size == 0:
                 raise ConversionError("Conversion backend did not produce a PDF candidate")
 
-            fidelity_report = self._check_fidelity(backend_input, candidate)
+            fidelity_report = self._check_fidelity(
+                backend_input, candidate, result.substituted_fonts
+            )
             os.replace(candidate, output_path)
 
         return ConversionResult(

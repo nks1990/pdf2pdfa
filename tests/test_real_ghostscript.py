@@ -212,6 +212,42 @@ def test_fidelity_fails_when_one_word_is_missing(tmp_path):
     assert not report.passed
 
 
+def test_reference_render_uses_the_font_the_fast_path_embedded(tmp_path):
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    box = TTGlyphPen(None)  # 'A' is a solid block: nothing like Ghostscript's own Times
+    box.moveTo((50, 0)), box.lineTo((50, 700)), box.lineTo((550, 700)), box.lineTo((550, 0))
+    box.closePath()
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder([".notdef", "space", "A"])
+    fb.setupCharacterMap({0x20: "space", 0x41: "A"})
+    fb.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "space": TTGlyphPen(None).glyph(), "A": box.glyph()})
+    fb.setupHorizontalMetrics({".notdef": (500, 0), "space": (250, 0), "A": (600, 50)})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Box", "styleName": "Regular"})
+    fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)
+    fb.setupPost()
+    font = tmp_path / "a dir (x)" / "box.ttf"  # spaces and parentheses reach the font map
+    font.parent.mkdir()
+    fb.save(str(font))
+
+    def page(path, base_font):
+        resources = Dictionary(Font=Dictionary(F1=Dictionary(
+            Type=Name.Font, Subtype=Name.Type1, BaseFont=Name(base_font), Encoding=Name.WinAnsiEncoding
+        )))
+        return _page(tmp_path / path, b"BT /F1 36 Tf 72 600 Td (AA AAA) Tj ET", resources)
+
+    result = Converter(level="2b", validate=False, fidelity="strict").convert(
+        page("times.pdf", "/Times-Roman"), tmp_path / "out.pdf", font_path=font
+    )
+    assert result.backend == "pikepdf" and result.fidelity.passed
+    # Mapping one name leaves every other unembedded font drawn as before.
+    helvetica = page("helvetica.pdf", "/Helvetica")
+    report = VisualFidelityChecker().compare(helvetica, helvetica, {"/Times-Roman": str(font)})
+    assert report.pages[0].max_error == 0
+
+
 @pytest.mark.parametrize("level", ["1b", "2b"])
 @pytest.mark.parametrize("backend", ["pikepdf", "ghostscript"])
 def test_embedded_files_are_left_out_below_3b(tmp_path, level, backend, caplog):
