@@ -61,6 +61,11 @@ def normalize_resource_color_spaces(
 
     rgb_cs = Array([Name("/ICCBased"), rgb])
     cmyk_cs = Array([Name("/ICCBased"), cmyk])
+    # A transparency group's /CS is a blending space that content is converted
+    # into, so its profile needs a B2A transform. The bundled CMYK profile is
+    # input-only ('scnr', A2B0 only): Ghostscript 10.08 drops content blended in it.
+    # The output profile is embedded only in a file that has such a group.
+    blend_cmyk_cs: Array | None = None if cmyk_icc_stream is None else cmyk_cs
     seen: set[tuple[int, int]] = set()
     covered = None
     if output_intent_profile is not None:
@@ -92,6 +97,7 @@ def normalize_resource_color_spaces(
 
     def fix_owner(owner: Any, parent_resources: Any = None) -> None:
         """A content stream: form, tiling pattern, appearance or soft-mask group."""
+        nonlocal blend_cmyk_cs
         # Key the cycle guard on the indirect owner: its /Resources may be a
         # direct dictionary with objgen (0, 0).
         if owner.objgen != (0, 0):
@@ -100,7 +106,13 @@ def normalize_resource_color_spaces(
             seen.add(owner.objgen)
         group = owner.get("/Group")
         if group is not None and group.get("/CS") is not None:
-            group["/CS"] = replace(group.get("/CS"))
+            if group.get("/CS") == Name("/DeviceCMYK") and covered != Name("/DeviceCMYK"):
+                if blend_cmyk_cs is None:
+                    blend = _bundled_profile(pdf, "SWOP_TR005.icc.b64", 4)
+                    blend_cmyk_cs = Array([Name("/ICCBased"), blend])
+                group["/CS"] = blend_cmyk_cs
+            else:
+                group["/CS"] = replace(group.get("/CS"))
         if owner.get("/Resources") is None and parent_resources is not None:
             # PDF 1.1 resource inheritance made explicit: veraPDF neither accepts
             # it (19005-2 6.2.2) nor looks up a default colour space through it.

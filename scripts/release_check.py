@@ -35,6 +35,7 @@ def main() -> int:
         ROOT / "THIRD_PARTY_NOTICES.md",
         ROOT / "pdf2pdfa" / "data" / "sRGB.icc.b64",
         ROOT / "pdf2pdfa" / "data" / "CMYK.icc.b64",
+        ROOT / "pdf2pdfa" / "data" / "SWOP_TR005.icc.b64",
         ROOT / "pdf2pdfa" / "py.typed",
     ]
     missing = [str(path.relative_to(ROOT)) for path in expected if not path.exists()]
