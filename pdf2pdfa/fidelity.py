@@ -120,6 +120,10 @@ def _rename_substituted_fonts(
             if isinstance(base_font, Name) and base_font.unparse().decode("ascii") in keys:
                 font["/BaseFont"] = Name(keys[base_font.unparse().decode("ascii")])
         pdf.save(copy)
+        if pdf.get_warnings():
+            # qpdf had to repair the source: its copy is its own reading, not an
+            # independent reference, so the original is rendered as before.
+            return source, {}
     return copy, {keys[name]: path for name, path in fonts.items()}
 
 

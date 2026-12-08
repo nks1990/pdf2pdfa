@@ -85,3 +85,25 @@ def test_page_count_change_fails(monkeypatch, tmp_path):
     assert report.source_pages == 1
     assert report.candidate_pages == 2
     assert report.reason == "Page count changed during conversion"
+
+
+def test_repaired_source_is_not_replaced_by_its_qpdf_copy(tmp_path: Path):
+    import re
+
+    import pikepdf
+
+    from pdf2pdfa.fidelity import _rename_substituted_fonts
+
+    font = pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name("/Times-Roman"))
+    sound = tmp_path / "sound.pdf"
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page()
+        pdf.pages[0].Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font))
+        pdf.save(sound)
+    damaged = tmp_path / "damaged.pdf"
+    damaged.write_bytes(re.sub(rb"startxref\s+\d+", b"startxref 7", sound.read_bytes()))
+    fonts = {"/Times-Roman": "times.ttf"}
+
+    copy, mapped = _rename_substituted_fonts(sound, fonts, tmp_path)
+    assert copy != sound and mapped == {"/PDF2PDFA-Substitute-0": "times.ttf"}
+    assert _rename_substituted_fonts(damaged, fonts, tmp_path) == (damaged, {})
